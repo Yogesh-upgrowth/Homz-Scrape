@@ -20,7 +20,10 @@ name: Refresh listings feed
 
 on:
   schedule:
-    - cron: "30 20 * * *"   # 02:00 IST daily, off-peak for the portals
+    # Weekly, Monday 02:00 IST (Sunday 20:30 UTC), off-peak for the portals.
+    # Was daily until 2026-11-29: each run commits a new feed, which triggers a
+    # Vercel build, and the daily builds were a visible share of the bill.
+    - cron: "30 20 * * 0"
   workflow_dispatch:
     inputs:
       detail_budget:
