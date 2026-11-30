@@ -1,0 +1,207 @@
+"""homz-api FastAPI application (spec section 4)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app import errors
+from app.catalog import Catalog
+from app.config import Settings
+from app.db import Gateway, get_client
+from app.errors import ApiError
+from app.params import (
+    CATEGORY_SLUGS,
+    KIND_SLUGS,
+    canonical_query,
+    parse_project_query,
+    parse_property_query,
+)
+from app.readonly import ReadOnlyDatabase
+
+log = logging.getLogger("homz.api")
+
+
+def _json_default(value: Any) -> Any:
+    """Same conversions as the exporter's `_default` (Decimal -> float, datetime -> iso)."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"not JSON serializable: {type(value)!r}")
+
+
+class FeedJSONResponse(JSONResponse):
+    def render(self, content: Any) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":"), default=_json_default).encode()
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.\-]{0,119}$")
+SITEMAP_KINDS = {*CATEGORY_SLUGS, "project-residential", "project-commercial"}
+ERROR_CACHE = "public, s-maxage=60"
+
+
+def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    app = FastAPI(title="homz-api", version="1.0.0", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
+    app.state.settings = settings
+    app.state._db = db
+    app.state._catalog = None
+
+    def catalog() -> Catalog:
+        if app.state._catalog is None:
+            database = app.state._db
+            if database is None:
+                database = get_client(settings)[settings.database]
+            app.state._catalog = Catalog(Gateway(database, settings), settings)
+        return app.state._catalog
+
+    app.state.catalog = catalog
+
+    def cached(payload: Any, tags: list[str], *, status: int = 200, extra: dict[str, str] | None = None) -> JSONResponse:
+        headers = {"Cache-Control": settings.cache_control, "Vercel-Cache-Tag": ",".join(tags)}
+        if extra:
+            headers.update(extra)
+        return FeedJSONResponse(payload, status_code=status, headers=headers)
+
+    def check_category(category: str) -> None:
+        if category not in CATEGORY_SLUGS:
+            raise ApiError(404, "NOT_FOUND", "Unknown category")
+
+    def check_kind(kind: str) -> None:
+        if kind not in KIND_SLUGS:
+            raise ApiError(404, "NOT_FOUND", "Unknown project kind")
+
+    def check_id(doc_id: str) -> None:
+        if not _ID_RE.match(doc_id):
+            raise ApiError(400, "INVALID_ID", "Malformed id")
+
+    def canonical_redirect(request: Request, *, projects: bool) -> RedirectResponse | None:
+        raw = dict(request.query_params)
+        wanted = canonical_query(raw, settings, projects=projects)
+        if request.url.query != wanted:
+            target = request.url.path + (f"?{wanted}" if wanted else "")
+            return RedirectResponse(target, status_code=308, headers={"Cache-Control": settings.cache_control})
+        return None
+
+    # ------------------------------------------------------------------ errors
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
+        headers = {"Cache-Control": ERROR_CACHE if exc.status in (400, 404) else "no-store"}
+        if exc.retry_after:
+            headers["Retry-After"] = str(exc.retry_after)
+        return JSONResponse(errors.err(exc.code, exc.message), status_code=exc.status, headers=headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(errors.err("INVALID_PARAMETER", "Invalid request"), status_code=400,
+                            headers={"Cache-Control": ERROR_CACHE})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = "NOT_FOUND" if exc.status_code == 404 else "METHOD_NOT_ALLOWED" if exc.status_code == 405 else "HTTP_ERROR"
+        return JSONResponse(errors.err(code, "Not found" if exc.status_code == 404 else str(exc.detail)),
+                            status_code=exc.status_code, headers={"Cache-Control": ERROR_CACHE})
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error")
+        return JSONResponse(errors.err("INTERNAL_ERROR", "Internal error"), status_code=500,
+                            headers={"Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ health
+    @app.get("/v1/health")
+    async def health(deep: bool = False) -> JSONResponse:
+        data: dict[str, Any] = {"status": "ok"}
+        if deep:
+            await catalog().gw.ping()
+            gw = catalog().gw
+            data.update(queries=gw.queries, peakInFlight=gw.peak_in_flight, rejectedBusy=gw.rejected_busy)
+        return JSONResponse(errors.ok(data), headers={"Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ properties
+    # NOTE: literal sub-paths (facets) are declared before the {id} route.
+    @app.get("/v1/properties/{category}/facets")
+    async def property_facets(category: str, city: str | None = None) -> JSONResponse:
+        check_category(category)
+        q = parse_property_query({"city": city} if city else {}, settings)
+        data = await catalog().facets(category, q.city)
+        return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
+
+    @app.get("/v1/properties/{category}/{doc_id}")
+    async def property_detail(category: str, doc_id: str) -> JSONResponse:
+        check_category(category)
+        check_id(doc_id)
+        row = await catalog().property_detail(category, doc_id)
+        return cached(errors.ok(row), ["homz-api", f"properties:{category}", f"property:{doc_id}"])
+
+    @app.get("/v1/properties/{category}")
+    async def property_list(category: str, request: Request) -> Response:
+        check_category(category)
+        if (redirect := canonical_redirect(request, projects=False)) is not None:
+            return redirect
+        q = parse_property_query(dict(request.query_params), settings)
+        cards, total, source = await catalog().list_properties(category, q)
+        return cached(
+            errors.page(cards, page=q.page, limit=q.limit, total=total),
+            ["homz-api", f"properties:{category}"],
+            extra={"X-Homz-Rank-Source": source},
+        )
+
+    # ------------------------------------------------------------------ projects
+    @app.get("/v1/projects/{kind}/{doc_id}")
+    async def project_detail(kind: str, doc_id: str) -> JSONResponse:
+        check_kind(kind)
+        check_id(doc_id)
+        row = await catalog().project_detail(kind, doc_id)
+        return cached(errors.ok(row), ["homz-api", f"projects:{kind}", f"project:{doc_id}"])
+
+    @app.get("/v1/projects/{kind}")
+    async def project_list(kind: str, request: Request) -> Response:
+        check_kind(kind)
+        if (redirect := canonical_redirect(request, projects=True)) is not None:
+            return redirect
+        q = parse_project_query(dict(request.query_params), settings)
+        cards, total, source = await catalog().list_projects(kind, q)
+        return cached(
+            errors.page(cards, page=q.page, limit=q.limit, total=total),
+            ["homz-api", f"projects:{kind}"],
+            extra={"X-Homz-Rank-Source": source},
+        )
+
+    # ------------------------------------------------------------------ aggregates
+    @app.get("/v1/stats/sectors")
+    async def sector_stats(category: str = "sale", city: str | None = None) -> JSONResponse:
+        check_category(category)
+        q = parse_property_query({"city": city} if city else {}, settings)
+        data = await catalog().sector_stats(category, q.city)
+        return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
+
+    @app.get("/v1/sitemap/{kind}")
+    async def sitemap(kind: str, page: int = 1) -> JSONResponse:
+        if kind not in SITEMAP_KINDS:
+            raise ApiError(404, "NOT_FOUND", "Unknown sitemap category")
+        if page < 1 or page > 1000:
+            raise ApiError(400, "INVALID_PARAMETER", "page out of range")
+        items, total = await catalog().sitemap(kind, page)
+        size = settings.sitemap_page_size
+        tag = f"projects:{kind.split('-', 1)[1]}" if kind.startswith("project-") else f"properties:{kind}"
+        payload = errors.page(items, page=page, limit=size, total=total)
+        return cached(payload, ["homz-api", tag, "sitemap"])
+
+    return app
+
+
+try:  # the module-level `app` is what Vercel / uvicorn import
+    app = create_app()
+except Exception:  # pragma: no cover - import must never fail on config
+    logging.getLogger("homz.api").exception("failed to create app")
+    raise
