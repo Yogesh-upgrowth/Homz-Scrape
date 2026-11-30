@@ -112,6 +112,8 @@ def property_doc(row: dict[str, Any], *, with_rank: bool = True) -> dict[str, An
     price_max = None
     if not is_rent and " - " in price_text:
         price_max = parse_price(price_text.split(" - ")[1])
+    elif not is_rent and price is None:
+        price_max = parse_price(price_text)  # display falls back to price_max when price is None
     loc = _location(row["location"])
     poss_label = row.get("possession") or ""
     poss_date = None

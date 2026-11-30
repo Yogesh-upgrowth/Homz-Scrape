@@ -80,6 +80,11 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         if kind not in KIND_SLUGS:
             raise ApiError(404, "NOT_FOUND", "Unknown project kind")
 
+    def only_params(request: Request, *allowed: str) -> None:
+        extra = sorted(set(request.query_params) - set(allowed))
+        if extra:
+            raise ApiError(400, "INVALID_PARAMETER", f"Unknown query parameter(s): {', '.join(extra)}")
+
     def check_id(doc_id: str) -> None:
         if not _ID_RE.match(doc_id):
             raise ApiError(400, "INVALID_ID", "Malformed id")
@@ -130,8 +135,9 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
     # ------------------------------------------------------------------ properties
     # NOTE: literal sub-paths (facets) are declared before the {id} route.
     @app.get("/v1/properties/{category}/facets")
-    async def property_facets(category: str, city: str | None = None) -> JSONResponse:
+    async def property_facets(category: str, request: Request, city: str | None = None) -> JSONResponse:
         check_category(category)
+        only_params(request, "city")
         q = parse_property_query({"city": city} if city else {}, settings)
         data = await catalog().facets(category, q.city)
         return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
@@ -179,14 +185,16 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
 
     # ------------------------------------------------------------------ aggregates
     @app.get("/v1/stats/sectors")
-    async def sector_stats(category: str = "sale", city: str | None = None) -> JSONResponse:
+    async def sector_stats(request: Request, category: str = "sale", city: str | None = None) -> JSONResponse:
+        only_params(request, "category", "city")
         check_category(category)
         q = parse_property_query({"city": city} if city else {}, settings)
         data = await catalog().sector_stats(category, q.city)
         return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
 
     @app.get("/v1/sitemap/{kind}")
-    async def sitemap(kind: str, page: int = 1) -> JSONResponse:
+    async def sitemap(kind: str, request: Request, page: int = 1) -> JSONResponse:
+        only_params(request, "page")
         if kind not in SITEMAP_KINDS:
             raise ApiError(404, "NOT_FOUND", "Unknown sitemap category")
         if page < 1 or page > 1000:

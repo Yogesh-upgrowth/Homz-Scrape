@@ -1,0 +1,9 @@
+tests/
+scripts/
+docs/
+.venv/
+BENCHMARKS.md
+STATUS.md
+README.md
+pytest.ini
+requirements-dev.txt

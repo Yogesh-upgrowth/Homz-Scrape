@@ -58,7 +58,7 @@ def test_index_plan_uses_real_field_names_and_ends_with_sort_key():
         fields = [k for k, _ in key]
         assert "segment" not in fields  # a price band here, not the category
         if "rank" in name:
-            assert fields[-2:] == ["display_rank", "_id"] or fields[-1] == "display_rank"
+            assert fields[-2:] == ["display_rank", "_id"]
     assert ("projects", "ix_api_scraped", [("scraped_at", -1)]) in [(c, n, k) for c, n, k, _ in INDEXES]
 
 

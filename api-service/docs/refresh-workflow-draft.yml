@@ -1,0 +1,44 @@
+# DRAFT ONLY. Not wired in. Do NOT copy over .github/workflows/refresh-feed.yml (it is disabled on purpose).
+#
+# These are the steps that would be appended to the scrape job AFTER the existing scrape steps, once
+# the API is live and the export / size-guard / git-commit / publish steps have been removed
+# (migration step 6 of the proposal). Scraping logic is untouched; this only adds two steps.
+#
+# Required secrets (names only):
+#   HOMZ_MONGODB_URI        write-capable scraper user (already exists for the scrape steps)
+#   HOMZ_ALLOW_WRITES       the literal string "1" (set in the step env below; the scripts refuse without it)
+#   VERCEL_API_TOKEN        Vercel token that may purge the homz-api project's cache
+#   VERCEL_PROJECT_ID       homz-api project id (or name)
+#   VERCEL_TEAM_ID          team id, if the project is under a team
+#
+# Order matters: rank first (so new/changed docs are visible to the API's list queries), purge last.
+
+      # --- existing scrape steps run first (unchanged) ---
+
+      - name: Install api-service script deps
+        if: always()          # still refresh what did get scraped when a source timed out
+        run: pip install "pymongo>=4.13" "pydantic>=2.7" python-dateutil
+
+      - name: Compute display_rank for new/changed listings
+        if: always()
+        working-directory: api-service
+        env:
+          HOMZ_MONGODB_URI: ${{ secrets.HOMZ_MONGODB_URI }}
+          HOMZ_MONGODB_DATABASE: homz
+          HOMZ_ALLOW_WRITES: "1"
+        # --since-hours: only documents scraped/seen in the window or still lacking a rank.
+        # The first run after migration is the one-time full backfill (omit --since-hours).
+        run: python scripts/backfill_display_rank.py --apply --since-hours 36
+
+      - name: Purge homz-api CDN cache tags for what changed
+        if: always()
+        working-directory: api-service
+        env:
+          HOMZ_MONGODB_URI: ${{ secrets.HOMZ_MONGODB_URI }}
+          HOMZ_MONGODB_DATABASE: homz
+          HOMZ_ALLOW_WRITES: "1"
+          VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+        # --best-effort: a failed purge must not fail the workflow; the 1-day s-maxage is the safety net.
+        run: python scripts/refresh_cache.py --apply --since-hours 36 --best-effort

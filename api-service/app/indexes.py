@@ -9,6 +9,10 @@ Deviations from the spec text, forced by reality (see DECISIONS_NEEDED.md):
     exporter classifies by regex over name/description/configurations, which Mongo
     cannot do in an index.
 
+Every index ends with `_id` because list queries sort on (key, _id): the `_id`
+tie-break keeps pagination stable, and without it in the index Mongo falls back to a
+blocking in-memory SORT (measured on the local replica, see BENCHMARKS.md).
+
 Each entry: (collection, name, key spec, purpose)
 """
 
@@ -19,15 +23,15 @@ PROJECT_PREFIX = [("city", 1), ("feed_kind", 1), ("is_active", 1)]
 
 INDEXES: list[tuple[str, str, list[tuple[str, int]], str]] = [
     ("properties", "ix_api_rank", PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap paging"),
-    ("properties", "ix_api_type_rank", PREFIX + [("property_type", 1), ("display_rank", -1)], "type filter; facet counts"),
-    ("properties", "ix_api_beds_rank", PREFIX + [("bedrooms", 1), ("display_rank", -1)], "bedrooms filter; facet counts"),
-    ("properties", "ix_api_sector_rank", PREFIX + [("sector", 1), ("display_rank", -1)], "sector filter; sector stats"),
-    ("properties", "ix_api_price", PREFIX + [("price", 1)], "price filter/sort (sale, commercial, pg)"),
-    ("properties", "ix_api_rent", PREFIX + [("rent_monthly", 1)], "rent filter/sort"),
-    ("properties", "ix_api_newest", PREFIX + [("scraped_at", -1)], "sort=newest"),
+    ("properties", "ix_api_type_rank", PREFIX + [("property_type", 1), ("display_rank", -1), ("_id", 1)], "type filter; facet counts"),
+    ("properties", "ix_api_beds_rank", PREFIX + [("bedrooms", 1), ("display_rank", -1), ("_id", 1)], "bedrooms filter; facet counts"),
+    ("properties", "ix_api_sector_rank", PREFIX + [("sector", 1), ("display_rank", -1), ("_id", 1)], "sector filter; sector stats"),
+    ("properties", "ix_api_price", PREFIX + [("price", 1), ("_id", 1)], "price filter/sort (sale, commercial, pg)"),
+    ("properties", "ix_api_rent", PREFIX + [("rent_monthly", 1), ("_id", 1)], "rent filter/sort"),
+    ("properties", "ix_api_newest", PREFIX + [("scraped_at", -1), ("_id", 1)], "sort=newest"),
     ("projects", "ix_api_scraped", [("scraped_at", -1)], "fixes the failing export sort (error 292)"),
     ("projects", "ix_api_prj_rank", PROJECT_PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap"),
-    ("projects", "ix_api_prj_status", PROJECT_PREFIX + [("status", 1), ("display_rank", -1)], "status filter"),
-    ("projects", "ix_api_prj_sector", PROJECT_PREFIX + [("sector", 1), ("display_rank", -1)], "sector filter"),
-    ("projects", "ix_api_prj_newest", PROJECT_PREFIX + [("scraped_at", -1)], "sort=newest"),
+    ("projects", "ix_api_prj_status", PROJECT_PREFIX + [("status", 1), ("display_rank", -1), ("_id", 1)], "status filter"),
+    ("projects", "ix_api_prj_sector", PROJECT_PREFIX + [("sector", 1), ("display_rank", -1), ("_id", 1)], "sector filter"),
+    ("projects", "ix_api_prj_newest", PROJECT_PREFIX + [("scraped_at", -1), ("_id", 1)], "sort=newest"),
 ]

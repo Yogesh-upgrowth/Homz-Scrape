@@ -1,0 +1,53 @@
+# Decisions for the owner
+
+Each item: what, options, the **default I implemented** (so nothing is blocked). Reverse any by telling me.
+
+## 1. Atlas credentials failed: all real-data checks used a local mongod
+- What: `HOMZ_MONGODB_URI` in `Homz-Scrape/.env` (dated Sep 29) returns `bad auth : authentication failed` (Mongo error 8000). Almost certainly the password was already rotated (or the user removed). One connection attempt with 3 retries was made per tool run; no further hammering.
+- Default: recorded here, continued without Atlas. Real-field validation used the scraper's write path (`db/repository.py`) plus a local `mongod 8.2.1` loaded from the Dec-1 feed export. The opt-in Atlas tests (`RUN_ATLAS_TESTS=1`) skip with a masked message until a working read-only URI is supplied; they are ready to run.
+- Consequence: **no query was ever explained or timed on Atlas**; index choices were validated locally only (see BENCHMARKS.md, STATUS.md).
+
+## 2. Spec says `segment`, reality is `listing_type`
+- `segment` in this warehouse is a price band (affordable/mid/premium/luxury). The category is `listing_type` (sale/resale/new_launch/project => Sale; rent; pg; commercial). All indexes and queries use `listing_type`.
+
+## 3. `display_rank` design and its one approximation
+- Rank = `group * 10^10 + tiebreak`, `group` = the six (demotion tier, has-RERA) groups the site's three stable sorts amount to; **0 = not served** (duplicates with `canonical_id`, unpublishable rows per the exporter's `is_publishable`, unknown type).
+- Proven: the real site code (`sortDemotedLast(sortByReraFirst(sortByImageFirst(...)))`, run through node from the site's own `typescript`) gives an order **identical row for row** to the rank order when the tiebreak is the feed position (Sale 25,116, Rent 15,121, Commercial 572 rows). The six-group sequence is identical in production mode too.
+- The approximation: inside a group the site's order is the exporter's Mongo natural order (not reproducible). I use *oldest `first_seen_at` first* because the live feed is 99% non-decreasing in `firstSeenAt`. Measured effect: median position shift 7.7% of the segment (sale), 8.6% (rent), 16% (commercial); only a handful of rows keep their exact position. The first-page content is therefore a *different but equally valid* selection from the same top group.
+- Options: (a) keep as is; (b) at backfill time snapshot the current feed position as the in-group tiebreak (exact parity at migration, then newest-first for new rows); (c) newest-first. **Default: (a).** Say (b) if the first pages must look identical on cut-over.
+- Projects use a simpler rule (own-image first, then oldest first seen); the site has no single global project order to match.
+
+## 4. API refuses to list until the backfill has run
+- List/sitemap endpoints need `display_rank` (and `feed_kind` on projects). Until it exists they return `503 RANK_NOT_READY` rather than sorting 25k documents in memory. Detail, facets and sector stats work without it. `API_RANK_FALLBACK=1` computes order in Python over a capped (6,000) candidate set and flags it with `X-Homz-Rank-Source: computed-fallback`; it is for tests/migration only.
+
+## 5. Projects need two stored fields
+- `feed_kind` (residential|commercial): the exporter classifies projects by regex over name/description/configurations, which Mongo cannot index. It is written by the same backfill as `display_rank`. Detail endpoints classify in Python so they work without it.
+- Project rows from the API carry an extra `id` (`squareyards:<id>`); the legacy project feed row has none. Purely additive; a by-id API needs it.
+
+## 6. Delisted/missing => 404 (your decision), and what changes for the site
+- The old feed kept removed listings for 30 days with `removedAt` set so the site could retire the page. The API serves only `is_active: true`; anything else is `404 NOT_FOUND` with the standard envelope (cached 60 s). The site's "retire the page" branch will not receive `removedAt` rows any more; confirm that is intended when the site phase starts.
+
+## 7. Query normalisation = 308 redirect, unknown params = 400
+- A CDN cache key is the URL, and a function cannot rewrite it, so non-canonical spellings (`?limit=20&page=1&type=Apartment`) are redirected (308, cached) to the canonical one. Unknown parameter names are `400` (not ignored), so random query strings cannot fan out into unlimited cache entries. The site must build canonical URLs (`app/params.py:canonical_query` is the reference).
+
+## 8. Sector / locality filters need a data check
+- `sector=82a` is normalised to the stored form `Sector 82A` (what `db/repository.py` writes from `location.sector`, e.g. "Sector 82"). `locality` is a case-insensitive exact regex (not index-supported, but always narrowed by the city+type index prefix). **VERIFY on real documents** once a working URI exists: the exact stored `sector` strings (and `sector` can be null for projects without a sector).
+
+## 9. Vendoring instead of refactoring the scraper
+- The Vercel root is `api-service/`, so it cannot import `../src/homz`. Rather than touch scraper code, `scripts/sync_vendor.py` copies nine pure modules into `app/vendor/` with only import paths rewritten, and a test fails if they drift. No scraper file was modified. Small shims replace `homz.settings` / blobstore / geo.
+
+## 10. Placeholder image and published cities must match the exporter
+- The Dec-1 feed has **no** placeholder image (3,308 Sale / 2,660 Rent rows have `images: []`), although the scraper `.env` defines `HOMZ_PLACEHOLDER_PATH`. To return exactly the feed row, leave `HOMZ_PLACEHOLDER_PATH` **unset** on `homz-api`. If you want the "Images coming soon" placeholder served, set it; the site's `COMING_SOON_IMAGE_HASH` ordering logic already expects it. (The rank code treats both consistently.)
+- `HOMZ_PUBLISHED_CITIES=gurgaon` / `HOMZ_FEED_CITIES=ggn` mirror the exporter default; widen both together.
+
+## 11. Driver: PyMongo async instead of Motor
+- Uses `pymongo.AsyncMongoClient` (PyMongo >= 4.13). Motor is the legacy wrapper that MongoDB has deprecated in favour of PyMongo's native async API (from memory of the MongoDB announcement; I did not re-verify the dates). Same capabilities, one less dependency.
+
+## 12. Heavier endpoints and counts
+- `pagination.total` costs one extra `count_documents` per list request (~7 ms locally). Facets/sector stats/sitemap scan more (facets ~160 ms p50 locally, spikes ~880 ms) and are fine only because of the 1-day CDN cache. If Flex ops/sec becomes a problem, first drop `total` for deep pages, then precompute facets in the post-scrape step.
+
+## 13. Sitemap category naming
+- `/v1/sitemap/{category}` accepts `sale|rent|commercial|pg` (properties) and `project-residential|project-commercial` because `commercial` alone is ambiguous between properties and projects.
+
+## 14. Index set (12) and storage
+- 7 on `properties` (about 8 MB total with `projects` on the local replica), 5 on `projects`. All end in `_id` (stable pagination and no in-memory SORT; measured). Existing 25 indexes are untouched; consider dropping unused ones later (`$indexStats`). Creating them on Atlas is a write: owner approval needed (see NEEDS_FROM_OWNER.md).

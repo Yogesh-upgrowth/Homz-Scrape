@@ -291,3 +291,10 @@ def test_health_not_cached(client):
     r = client.get("/v1/health")
     assert r.json() == {"success": True, "data": {"status": "ok"}}
     assert r.headers["cache-control"] == "no-store"
+
+
+def test_aggregate_endpoints_reject_unknown_params(client):
+    assert client.get("/v1/properties/sale/facets?foo=1").status_code == 400
+    assert client.get("/v1/stats/sectors?foo=1").status_code == 400
+    assert client.get("/v1/sitemap/sale?foo=1").status_code == 400
+    assert client.get("/v1/stats/sectors?category=rent&city=gurgaon").status_code == 200

@@ -13,7 +13,9 @@ from pathlib import Path
 DEFAULT_ENV_FILE = Path(
     r"C:\Users\MD INTEKHAB ALAM\Desktop\Yogesh\homz-scrape\Homz-Scrape\.env"
 )
-_WANTED = ("HOMZ_MONGODB_URI", "HOMZ_MONGODB_DATABASE", "HOMZ_PLACEHOLDER_PATH")
+# HOMZ_PLACEHOLDER_PATH is deliberately NOT loaded: the exported feed we compare against carries no
+# placeholder image (3,308 sale rows have images: []), so loading it would break feed parity.
+_WANTED = ("HOMZ_MONGODB_URI", "HOMZ_MONGODB_DATABASE")
 
 
 def mask_uri(text: str) -> str:
