@@ -16,15 +16,18 @@ does, so the image key is constant within a tier and the order reduces to
     rank = group_score * 10**10 + tiebreak          (higher ranks first, so the
                                                      index is {display_rank: -1})
     group_score = 5 - (tier * 2 + (0 if RERA else 1))   -> 5 (best) .. 0
-    tiebreak    = newest scrape first (epoch seconds, doc-local so a single
-                  document can be ranked without renumbering its neighbours)
+    tiebreak    = OLDEST first_seen_at first (2e9 - epoch seconds). The feed order the
+                  site sorts from is Mongo natural (= insertion) order, which measured
+                  99% non-decreasing in firstSeenAt on the live export, so oldest-first
+                  is the closest doc-local stand-in; it is doc-local so one document can
+                  be ranked without renumbering its neighbours.
 
 0 means "not served": unpublishable rows (feed `is_publishable` false) and
 duplicates (canonical_id set). The API lists only `display_rank > 0`.
 
-Deliberate deviation (see DECISIONS_NEEDED.md): the site's inner order is the
-exporter's Mongo natural order, which is not reproducible; we use newest-first.
-The six-group structure is exact and is verified against the site's TS logic by
+Deliberate approximation (see DECISIONS_NEEDED.md): the site's inner order is the
+exporter's Mongo natural order, which is not reproducible exactly; we use
+oldest-first_seen_at. The six-group structure is exact and is verified against the site's TS logic by
 scripts/check_rank_parity.py.
 """
 
@@ -95,20 +98,24 @@ def group_index(row: Mapping[str, Any]) -> int:
     return demotion_tier(row) * 2 + (0 if has_rera(row) else 1)
 
 
-def tiebreak(scraped_at: datetime | None) -> int:
-    if not isinstance(scraped_at, datetime):
-        return 0
-    return max(0, min(int(scraped_at.timestamp()), GROUP_SPAN - 1))
+TIEBREAK_BASE = 2_000_000_000
 
 
-def rank_for_listing_row(row: Mapping[str, Any], scraped_at: datetime | None) -> int:
-    return (5 - group_index(row)) * GROUP_SPAN + max(tiebreak(scraped_at), 1)
+def tiebreak(first_seen_at: datetime | None) -> int:
+    """Higher = earlier in the list: older first_seen_at ranks higher. Missing => lowest."""
+    if not isinstance(first_seen_at, datetime):
+        return 1
+    return max(1, min(TIEBREAK_BASE - int(first_seen_at.timestamp()), GROUP_SPAN - 1))
 
 
-def rank_for_project_row(row: Mapping[str, Any], scraped_at: datetime | None) -> int:
-    """Projects: own-image projects first (exporter rule), then newest scrape."""
+def rank_for_listing_row(row: Mapping[str, Any], first_seen_at: datetime | None) -> int:
+    return (5 - group_index(row)) * GROUP_SPAN + tiebreak(first_seen_at)
+
+
+def rank_for_project_row(row: Mapping[str, Any], first_seen_at: datetime | None) -> int:
+    """Projects: own-image projects first (exporter rule), then oldest first_seen_at."""
     group = 1 if has_valid_image(row.get("images")) else 0
-    return (group + 1) * GROUP_SPAN + max(tiebreak(scraped_at), 1)
+    return (group + 1) * GROUP_SPAN + tiebreak(first_seen_at)
 
 
 def site_order_key(row: Mapping[str, Any]) -> tuple[int, int]:

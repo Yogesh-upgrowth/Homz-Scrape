@@ -1,0 +1,33 @@
+"""The compound indexes the API needs (spec section 5), validated against real field names.
+
+Deviations from the spec text, forced by reality (see DECISIONS_NEEDED.md):
+  * the spec wrote `segment`; in this warehouse `segment` is a *price band*
+    (affordable/mid/premium...). The category lives in `listing_type`.
+  * every list query adds `display_rank > 0` (published + canonical), so the rank
+    sort key is also a range filter on the last key: one index serves filter+sort.
+  * projects need a stored `feed_kind` (residential|commercial) because the
+    exporter classifies by regex over name/description/configurations, which Mongo
+    cannot do in an index.
+
+Each entry: (collection, name, key spec, purpose)
+"""
+
+from __future__ import annotations
+
+PREFIX = [("city", 1), ("listing_type", 1), ("is_active", 1)]
+PROJECT_PREFIX = [("city", 1), ("feed_kind", 1), ("is_active", 1)]
+
+INDEXES: list[tuple[str, str, list[tuple[str, int]], str]] = [
+    ("properties", "ix_api_rank", PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap paging"),
+    ("properties", "ix_api_type_rank", PREFIX + [("property_type", 1), ("display_rank", -1)], "type filter; facet counts"),
+    ("properties", "ix_api_beds_rank", PREFIX + [("bedrooms", 1), ("display_rank", -1)], "bedrooms filter; facet counts"),
+    ("properties", "ix_api_sector_rank", PREFIX + [("sector", 1), ("display_rank", -1)], "sector filter; sector stats"),
+    ("properties", "ix_api_price", PREFIX + [("price", 1)], "price filter/sort (sale, commercial, pg)"),
+    ("properties", "ix_api_rent", PREFIX + [("rent_monthly", 1)], "rent filter/sort"),
+    ("properties", "ix_api_newest", PREFIX + [("scraped_at", -1)], "sort=newest"),
+    ("projects", "ix_api_scraped", [("scraped_at", -1)], "fixes the failing export sort (error 292)"),
+    ("projects", "ix_api_prj_rank", PROJECT_PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap"),
+    ("projects", "ix_api_prj_status", PROJECT_PREFIX + [("status", 1), ("display_rank", -1)], "status filter"),
+    ("projects", "ix_api_prj_sector", PROJECT_PREFIX + [("sector", 1), ("display_rank", -1)], "sector filter"),
+    ("projects", "ix_api_prj_newest", PROJECT_PREFIX + [("scraped_at", -1)], "sort=newest"),
+]

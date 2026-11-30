@@ -188,3 +188,40 @@ def project_card(row: dict[str, Any]) -> dict[str, Any]:
         "image": images[0] if images else None,
         "reraStatus": row["reraStatus"],
     }
+
+
+# --------------------------------------------------------------------------
+# display_rank computation (used by scripts/backfill_display_rank.py)
+# --------------------------------------------------------------------------
+
+
+def compute_property_rank(doc: dict[str, Any]) -> int:
+    """0 = not served (duplicate, invalid, unpublishable, unknown category); else display_rank."""
+    from app.rank import rank_for_listing_row
+
+    decoded = decode_bson(doc)
+    if decoded.get("canonical_id") is not None or property_category(decoded) is None:
+        return 0
+    row = property_row(decoded, require_publishable=True)
+    if row is None:
+        return 0
+    return rank_for_listing_row(row, _first_seen(decoded))
+
+
+def compute_project_rank(doc: dict[str, Any]) -> tuple[int, str | None]:
+    """(display_rank, feed_kind). Rank 0 when not served; kind None when the doc is invalid."""
+    from app.rank import rank_for_project_row
+
+    decoded = decode_bson(doc)
+    record = project_record(decoded)
+    if record is None:
+        return 0, None
+    kind = project_kind(record)
+    if decoded.get("canonical_id") is not None or not F.is_publishable(record):
+        return 0, kind
+    row = F.to_feed_record(record)
+    return rank_for_project_row(row, _first_seen(decoded)), kind
+
+
+def _first_seen(doc: dict[str, Any]) -> Any:
+    return doc.get("first_seen_at") or doc.get("created_at") or doc.get("scraped_at")

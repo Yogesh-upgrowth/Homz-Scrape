@@ -195,7 +195,7 @@ class Catalog:
             row = mapping.property_row(d)
             if row is None:
                 continue
-            scored.append((rank_for_listing_row(row, mapping.decode_bson(d).get("scraped_at")), d["_id"], row))
+            scored.append((rank_for_listing_row(row, mapping._first_seen(mapping.decode_bson(d))), d["_id"], row))
         key = {
             "rank": lambda t: (-t[0], t[1]),
             "price_asc": lambda t: (_pv(t[2], category), t[1]),
@@ -218,7 +218,7 @@ class Catalog:
             row = mapping.project_row(d)
             if row is None:
                 continue
-            scored.append((rank_for_project_row(row, mapping.decode_bson(d).get("scraped_at")), d["_id"], row))
+            scored.append((rank_for_project_row(row, mapping._first_seen(mapping.decode_bson(d))), d["_id"], row))
         scored.sort(key=lambda t: (-t[0], t[1]))
         window = scored[skip: skip + q.limit]
         return [mapping.project_card(r) for _, _, r in window], len(scored), "computed-fallback"

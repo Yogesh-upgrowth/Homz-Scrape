@@ -142,7 +142,7 @@ def property_doc(row: dict[str, Any], *, with_rank: bool = True) -> dict[str, An
         **_lifecycle(row),
     }
     if with_rank:
-        doc["display_rank"] = R.rank_for_listing_row(row, doc["scraped_at"])
+        doc["display_rank"] = R.rank_for_listing_row(row, doc["first_seen_at"] or doc["scraped_at"])
     return doc
 
 
@@ -199,6 +199,6 @@ def project_doc(row: dict[str, Any], kind: str, *, with_rank: bool = True) -> di
         **_lifecycle(row),
     }
     if with_rank:
-        doc["display_rank"] = R.rank_for_project_row(row, doc["scraped_at"])
+        doc["display_rank"] = R.rank_for_project_row(row, doc["first_seen_at"] or doc["scraped_at"])
         doc["feed_kind"] = kind
     return doc
