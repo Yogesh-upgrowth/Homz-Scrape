@@ -65,14 +65,22 @@ def diff(a, b, path="", out=None, limit=15):
     return out
 
 
+SEGMENT_OF = {v: k for k, v in CATEGORY.items()}
+
+
 def python_side(rows_doc: dict, side: dict, category: str, ported: bool):
     rows = rows_doc["rows"]
     titled_flags = rows_doc["titled"]
     assert [bool(r.get("title")) for r in rows] == titled_flags, "sanitize changed which rows have a title"
     plan = {pid: {"canonicalSlug": v["sitemapCanonical"]} for pid, v in side.items()}
     if ported:
-        from app.siteplan import plan as P  # noqa: F401  (fork A's port; wired when present)
-        raise SystemExit("--ported wiring is done in backfill_site_aggregates.py (see its docstring)")
+        # END TO END: raw feed rows -> Python sanitize -> Python plan/review/slug/unitFacts -> aggregates
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import backfill_site_aggregates as BSA
+        from datetime import datetime, timezone
+
+        raw = json.loads((FEED / f"{SEGMENT_OF[category]}.json").read_text(encoding="utf8"))["results"]
+        return BSA.build_for_category(raw, category, datetime.now(timezone.utc))
     deps = A.Deps(
         furnishing_of=lambda p: side[p["id"]]["furnishing"] if p.get("id") in side else None,
         review_ok=lambda p: side[p["id"]]["review"],
