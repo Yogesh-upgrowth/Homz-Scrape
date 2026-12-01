@@ -11,12 +11,17 @@ Nothing below was done or attempted by the implementation. Order matters.
   - sustained high operations per second.
   Test-fire or otherwise confirm them (acceptance check in proposal 5.1).
 - [ ] **Verify Flex limits and pricing** on Atlas' current Flex page (the ~500 connections, ~500 ops/s, ~$30 monthly ceiling in the proposal are marked "believed"). The crawl simulation in BENCHMARKS.md offered about 240 Mongo ops/s from one instance with a connection peak of +6.
-- [ ] After the freeze (2026-12-02 15:45 IST) and after you approve: run, with a **write-capable** user,
-  1. `python scripts/ensure_indexes.py` (dry run: review the plan, check it matches reality),
-  2. `HOMZ_ALLOW_WRITES=1 python scripts/ensure_indexes.py --apply` (12 indexes; build time on 50k docs is short but it is a write),
-  3. `python scripts/backfill_display_rank.py` (dry run: review distribution),
-  4. `HOMZ_ALLOW_WRITES=1 python scripts/backfill_display_rank.py --apply` (sets only `display_rank` and project `feed_kind`),
-  5. `python scripts/ensure_indexes.py --explain` against Atlas and confirm no `COLLSCAN` (the Atlas explain has never been run).
+- [ ] **Snapshot first**: take an Atlas snapshot (or confirm continuous backup) before any write below. Every step only adds fields, collections or indexes; the snapshot is the rollback.
+- [ ] After the freeze (2026-12-02 15:45 IST) and after you approve: run, with a **write-capable** user, each step as a dry run first, read it, then `--apply` (all need `HOMZ_ALLOW_WRITES=1`):
+  1. `scripts/ensure_indexes.py` (35 indexes: 26 `properties`, 6 `projects`, 3 `site_projects`; build time and write amplification unmeasured on Atlas, see the site repo `docs/BUG-REVIEW.md` O3), then `--explain` and confirm no COLLSCAN and no in-memory SORT,
+  2. `scripts/backfill_display_rank.py --feed-snapshot` (right before the flip; `data/feed` must equal what the site serves),
+  3. `scripts/backfill_site_plan.py` (slug, sorted position, index plan, filter keys; per-key writes, safe to repeat),
+  4. `scripts/backfill_site_aggregates.py --with-location --with-comparison`,
+  5. in the site repo `node scripts/build-derived-aggregates.mjs --out derived`, then `scripts/backfill_site_catalogue.py --from derived`,
+  6. `GET /v1/site/status` must say `"ready": true` before anything is pointed at the API,
+  7. `scripts/refresh_cache.py --derived --apply`.
+  The parity gates (`check_aggregate_parity.py --ported`, `check_filter_parity.py`) read whole collections: run them against a snapshot RESTORE, not the live cluster.
+- [ ] Decide where the derived-data builder runs (DECISIONS_NEEDED #15) and schedule steps 3-7 **daily** (clock-dependent decisions, DECISIONS_NEEDED #16).
 
 ## Vercel (after the freeze ends)
 - [ ] Create the Vercel project **`homz-api`**: Git repo = Homz-Scrape, **Root Directory = `api-service`**, Framework preset = FastAPI/Other, region `bom1` (already in `vercel.json`), Python 3.12.

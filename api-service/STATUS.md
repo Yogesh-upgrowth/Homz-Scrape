@@ -1,4 +1,4 @@
-# Status (2026-12-01, local only)
+# Status (2026-12-01, local only; conversions added the same day, see the last section)
 
 Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, no Atlas writes, no scraper code or workflow changes, Homzrealtor repo untouched.
 
@@ -57,4 +57,30 @@ Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, 
 - `display_rank`, `feed_kind` and the 12 indexes do not exist in Atlas; list endpoints return `RANK_NOT_READY` until the owner runs the backfill.
 - In-group ordering: option (b) implemented (feed-position snapshot, DECISIONS_NEEDED #3); needs the one-time `--feed-snapshot` backfill by the owner.
 - Vercel-side behaviours (cache tag honoured, purge latency, cold start, ignoreCommand in practice) need a deploy; marked VERIFY in README.
-- The site (Homzrealtor) was not changed; its use of the API is a later phase.
+- The site (Homzrealtor) now uses the API in `HOMZ_DATA_SOURCE=api` mode (branch `feat/homz-api-data-layer`); see its `docs/HOMZ-API-PHASE-STATUS.md`. Not deployed.
+
+## Conversions: every site page through the API (2026-12-01, second session)
+
+Owner decision: HomzRealtor -> homz-api (CDN cached) -> Mongo on a miss -> CDN stores, purged after each scrape; no page reads a whole
+segment in api mode. Derived data is precomputed in the post-scrape steps and stored (Option A); exact parity with the site's TypeScript is the gate.
+
+| Conversion | What is stored / served | Gate and result (local mongod 8.2, `data/feed` of 2026-12-01) |
+|---|---|---|
+| 1 City market block (buy/rent hubs) | `app/siteplan/citymarket.py` (port of `buildCityMarket`), aggregate `properties:{sale,rent}:city_market` (5.6 / 5.5 KB) | `check_aggregate_parity.py --ported`: Sale 25,116, Rent 15,121, Commercial 572, Pg 1 rows: every aggregate identical, 0 differences |
+| 2 Project catalogue | site's own TS run by the post-scrape builder; `site_projects` (2,108 projects + 11 aliases, 8.47 MB as JSON text), `projects:ggn:sectors`; endpoints `by-slug` (4.1 KB), `match`, catalogue pages (200 projects = 873 KB), `?sector=` | site `check-homz-api-parity-catalogue.mjs`: catalogue 2,108/2,108, by-slug 2,111/2,111, aliases 11/11, sectors 132/132, matchProject 1,684/1,684 candidates identical (1,052 hit a project) |
+| 3 Corridor and locality hubs | slices ordered by `site.spos`; indexes `ix_api_site_corridor_spos`, `ix_api_site_locality_spos` | site `check-homz-api-parity-location-hubs.mjs`: 228/228 identical (units, properties, page count, liveHubHref, rendered trees of pages 1 and 2) |
+| 4 Developer pages, locality guides, hub directory, other-area units, society markets, rate rows, calculators | society slices, stored `sector_counts`, `developer:dlf:rentals`, `properties:*:other_area_units`, `properties:*:society_markets`, `site:rate_rows`, `site:sector_bhk_market` | catalogue script: 570 developers x 3 functions 1,710/1,710, 26 developer page trees, 11 locality checks, 10/10 buy/rent blocks identical |
+| 5 Filtered views | `site.f` keys, `/v1/properties/{category}/site-filter`, 7 indexes (type, beds, status, listing type, furnishing, text/golf, value) | `check_filter_parity.py`: 4 segments x 64 filter sets = 256, ids and order identical, 0 differences; site `check-homz-api-parity-filtered.mjs`: 125/125 static facet hub checks and 72/72 `/api/listings` queries identical |
+| 6 No whole-segment readers | tripwire `HOMZ_API_SEGMENT_READS` in the site | `check-homz-api-no-segment-reads.mjs`: 38 routes, 0 whole-segment reads |
+
+New endpoints: `site-filter`, `/v1/site/projects/{city}[/by-slug/{slug}|/match/{wanted}]`, `/v1/site/status`. New collections: `site_projects`.
+New `site.*` fields: `f` (filter keys). New aggregates: `city_market`, `other_area_units`, `society_markets`, `developer:<slug>:rentals`, `site:rate_rows`,
+`site:sector_bhk_market`, `projects:ggn:sectors`. Indexes: 35 in all (26 on `properties`, 6 on `projects`, 3 on `site_projects`). New scripts: `backfill_site_catalogue.py`,
+`check_filter_parity.py`, `ts_filter_oracle.js`. Changed: `backfill_site_plan.py` writes per key (it wiped other steps' keys, fixed), `refresh_cache.py --derived`.
+
+Index explain (local mongod, filtered view): IXSCAN with no COLLSCAN and no in-memory SORT for type, bedrooms (exact and N+), budget, possession, saleType, golf,
+q, furnishing, investment grade and combinations; a `q` miss on Sale examines about 50,000 index keys and 0 documents (1.6 s locally), cached per query.
+Atlas explain, sizes and timings remain unmeasured.
+
+Tests: offline `pytest` 201 passed, 8 skipped (the opt-in live ones); `RUN_LOCAL_MONGO=1` see the final line of the site STATUS.
+Open: `BUG-REVIEW.md` (site repo) O1-O12; DECISIONS_NEEDED #15-#19.

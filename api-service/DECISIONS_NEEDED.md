@@ -52,3 +52,33 @@ Each item: what, options, the **default I implemented** (so nothing is blocked).
 
 ## 14. Index set (12) and storage
 - 7 on `properties` (about 8 MB total with `projects` on the local replica), 5 on `projects`. All end in `_id` (stable pagination and no in-memory SORT; measured). Existing 25 indexes are untouched; consider dropping unused ones later (`$indexStats`). Creating them on Atlas is a write: owner approval needed (see NEEDS_FROM_OWNER.md).
+
+## 15. The project catalogue is computed by the site's own TypeScript (decision needed: where that step runs)
+The catalogue (normalise, de-duplicate, HARERA, owner overrides, overview cleaning) lives in the site repo and changes with its content
+files. A Python port would be thousands of lines plus a copy of those content files that drifts. Instead `scripts/build-derived-aggregates.mjs`
+(site repo) runs the site's real functions and `scripts/backfill_site_catalogue.py` stores the result (`site_projects`, one JSON-text
+document per project, plus aliases and small aggregates). Parity is exact by construction; the API serves it unchanged (checked 7,800+
+comparisons). Consequence: the post-scrape workflow needs node and a checkout of the site repo (or a scheduled Action in the site repo that
+calls the loader). Alternative: port to Python (large, drifts). Default: the node step.
+
+## 16. Clock-dependent derived decisions
+`site.indexable`/`reasons` (freshness windows), the catalogue (HARERA registrations without a record use `new Date()`) and
+`developer:dlf:rentals.fresh` are evaluated when the step runs and stay frozen until the next run; the old site re-evaluated them on every
+regeneration. With a weekly scrape they could be up to a week old. Default: run the derived steps daily and purge with `--derived`.
+Alternative: move the clock-dependent part to render time (more code on the site, exact parity harder).
+
+## 17. Filtered view semantics
+`/site-filter` reproduces `filterProperties` exactly (256 filter sets over four segments: ids and order identical). Differences by design: an unknown
+query key, a malformed token (for example `type=a b`) or `q` longer than 80 characters is a 400; the site treats the first two as "matches
+nothing". The site client maps a 400 to an empty result. `q` and `golf` are substring scans over stored lower-cased title/location/golf
+keys (index-key scans, bounded by `maxTimeMS`); there is no text index because that would change substring semantics.
+
+## 18. Static facet hubs still read their whole facet
+`/buy-property/gurgaon/3-bhk` and the other static facets read every row their one fixed filter keeps, as pages of 100 from `/site-filter`
+(2 at a time). That is a fraction of a segment, not one record. A per-facet stored page model (counts, deduped first pages, hub intelligence
+inputs) would make them cheap; not built. Decide whether the preview numbers justify it.
+
+## 19. Per-key site-plan writes
+`backfill_site_plan.py` now writes only plan-owned keys of `site` (it used to replace the whole subdocument and wiped `site.corridor`,
+`site.locality` and `site.comparison` written by the aggregates step). Re-runs are idempotent. No decision needed; recorded because it
+changes what the step writes (dot-path `$set`/`$unset` per key).

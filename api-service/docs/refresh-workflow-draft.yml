@@ -1,44 +1,84 @@
 # DRAFT ONLY. Not wired in. Do NOT copy over .github/workflows/refresh-feed.yml (it is disabled on purpose).
 #
-# These are the steps that would be appended to the scrape job AFTER the existing scrape steps, once
-# the API is live and the export / size-guard / git-commit / publish steps have been removed
-# (migration step 6 of the proposal). Scraping logic is untouched; this only adds two steps.
+# The steps appended to the scrape job AFTER the existing scrape steps, once the API is live and the export / size-guard /
+# git-commit / publish steps have been removed (migration step 6 of the proposal). Scraping logic is untouched.
+#
+# Two jobs:
+#   scrape-and-derive   after every scrape: rank, site plan, aggregates, catalogue, readiness gate, purge
+#   derive-daily        every day, no scrape: the clock-dependent decisions (freshness windows, "fresh" counts, registrations
+#                       without a catalogue record) are re-evaluated and the CDN purged (site repo docs/BUG-REVIEW.md O1)
 #
 # Required secrets (names only):
 #   HOMZ_MONGODB_URI        write-capable scraper user (already exists for the scrape steps)
-#   HOMZ_ALLOW_WRITES       the literal string "1" (set in the step env below; the scripts refuse without it)
-#   VERCEL_API_TOKEN        Vercel token that may purge the homz-api project's cache
+#   HOMZ_API_BASE_URL       the homz-api address (read by the catalogue builder through /export and by the status gate)
+#   VERCEL_API_TOKEN        Vercel token that may purge the homz-api project cache
 #   VERCEL_PROJECT_ID       homz-api project id (or name)
 #   VERCEL_TEAM_ID          team id, if the project is under a team
+#   SITE_REPO_TOKEN         read access to the HomzRealtor repo (the catalogue builder runs the site's own TypeScript)
 #
-# Order matters: rank first (so new/changed docs are visible to the API's list queries), purge last.
+# Order matters: rank -> plan -> aggregates -> catalogue -> gate -> purge LAST. A reader that hits the API while the steps run can
+# see old and new positions mixed; the final purge drops anything cached during the run (BUG-REVIEW O2).
+# Every step is a dry run without --apply and refuses --apply without HOMZ_ALLOW_WRITES=1.
 
-      # --- existing scrape steps run first (unchanged) ---
+name: homz-api derived data (DRAFT)
+on:
+  workflow_call:        # appended to the scrape job; or schedule it as below
+  schedule:
+    - cron: "30 21 * * *"     # derive-daily, 03:00 IST
 
-      - name: Install api-service script deps
-        if: always()          # still refresh what did get scraped when a source timed out
-        run: pip install "pymongo>=4.13" "pydantic>=2.7" python-dateutil
+jobs:
+  derive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HOMZ_MONGODB_URI: ${{ secrets.HOMZ_MONGODB_URI }}
+      HOMZ_MONGODB_DATABASE: homz
+      HOMZ_ALLOW_WRITES: "1"
+      HOMZ_API_BASE_URL: ${{ secrets.HOMZ_API_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4                       # the scraper repo (api-service/)
+      - uses: actions/checkout@v4                       # the site repo, for the catalogue builder
+        with:
+          repository: OWNER/HomzRealtor
+          token: ${{ secrets.SITE_REPO_TOKEN }}
+          path: site
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: pip install "pymongo>=4.13" "pydantic>=2.7" python-dateutil
+      - run: cd site && npm ci --ignore-scripts
 
-      - name: Compute display_rank for new/changed listings
-        if: always()
+      - name: display_rank for new/changed listings
         working-directory: api-service
-        env:
-          HOMZ_MONGODB_URI: ${{ secrets.HOMZ_MONGODB_URI }}
-          HOMZ_MONGODB_DATABASE: homz
-          HOMZ_ALLOW_WRITES: "1"
-        # --since-hours: only documents scraped/seen in the window or still lacking a rank.
-        # The first run after migration is the one-time full backfill (omit --since-hours).
+        # --since-hours: only documents scraped/seen in the window or still lacking a rank. The first run after migration is
+        # the one-time full backfill with --feed-snapshot (omit --since-hours), run by the owner.
         run: python scripts/backfill_display_rank.py --apply --since-hours 36
 
-      - name: Purge homz-api CDN cache tags for what changed
+      - name: site plan (slug, sorted position, index plan, filter keys)
+        working-directory: api-service
+        run: python scripts/backfill_site_plan.py --apply
+
+      - name: aggregates (+ corridor/locality keys, unit comparisons)
+        working-directory: api-service
+        run: python scripts/backfill_site_aggregates.py --with-location --with-comparison --apply
+
+      - name: project catalogue and derived blocks (the site's own code)
+        run: |
+          cd site
+          node --max-old-space-size=4000 scripts/build-derived-aggregates.mjs --out ../derived
+          cd ../api-service
+          python scripts/backfill_site_catalogue.py --from ../derived --apply
+
+      - name: readiness gate
+        run: |
+          curl -fsS "$HOMZ_API_BASE_URL/v1/site/status" | tee status.json
+          python -c "import json,sys; d=json.load(open('status.json'))['data']; sys.exit(0 if d['ready'] else 1)"
+
+      - name: purge homz-api CDN tags (derived data + what changed)
         if: always()
         working-directory: api-service
         env:
-          HOMZ_MONGODB_URI: ${{ secrets.HOMZ_MONGODB_URI }}
-          HOMZ_MONGODB_DATABASE: homz
-          HOMZ_ALLOW_WRITES: "1"
           VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
         # --best-effort: a failed purge must not fail the workflow; the 1-day s-maxage is the safety net.
-        run: python scripts/refresh_cache.py --apply --since-hours 36 --best-effort
+        run: python scripts/refresh_cache.py --apply --derived --since-hours 36 --best-effort
