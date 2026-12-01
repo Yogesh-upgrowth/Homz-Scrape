@@ -38,6 +38,7 @@ INDEXES: list[tuple[str, str, list[tuple[str, int]], str]] = [
     ("properties", "ix_api_site_sector_pos", PREFIX + [("site.sector", 1), ("site.pos", 1)], "sector slice, segment order"),
     ("properties", "ix_api_site_sector_spos", PREFIX + [("site.sector", 1), ("site.spos", 1)], "sector slice, sorted order (hubs)"),
     ("properties", "ix_api_site_society_pos", PREFIX + [("site.society", 1), ("site.pos", 1)], "society slice (comparisons, project market)"),
+    ("properties", "ix_api_site_socslug_spos", PREFIX + [("site.society_slug", 1), ("site.spos", 1)], "project page: listings filed under a project (slugified project name), sorted order"),
     ("properties", "ix_api_site_sitemap", PREFIX + [("site.in_sitemap", 1), ("site.pos", 1)], "sitemap unit ids"),
     ("projects", "ix_api_scraped", [("scraped_at", -1)], "fixes the failing export sort (error 292)"),
     ("projects", "ix_api_prj_rank", PROJECT_PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap"),

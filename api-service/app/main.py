@@ -204,14 +204,16 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
     @app.get("/v1/properties/{category}/slice")
     async def property_slice(category: str, request: Request) -> JSONResponse:
         check_category(category)
-        only_params(request, "sector", "society", "order", "page", "limit")
+        only_params(request, "sector", "society", "society_slug", "order", "page", "limit")
         sector = request.query_params.get("sector") or None
         society = request.query_params.get("society") or None
+        society_slug = request.query_params.get("society_slug") or None
         order = request.query_params.get("order", "pos")
-        if order not in ("pos", "spos") or (sector and not KEY_RE.match(sector)) or (society and not KEY_RE.match(society)):
+        if order not in ("pos", "spos") or (sector and not KEY_RE.match(sector)) or (society and not KEY_RE.match(society)) \n                or (society_slug and not KEY_RE.match(society_slug)):
             raise ApiError(400, "INVALID_PARAMETER", "bad sector, society or order")
         page, limit = site_paging(request, 200, settings.export_max_page_size)
-        rows, total = await site().slice(category, sector=sector, society=society, page=page, limit=limit, order=order)
+        rows, total = await site().slice(category, sector=sector, society=society, page=page, limit=limit,
+                                               order=order, society_slug=society_slug)
         return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "site"])
 
     @app.get("/v1/properties/{category}/by-ids")

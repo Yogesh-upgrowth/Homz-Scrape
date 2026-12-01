@@ -13,6 +13,7 @@ def _decorate(raw, n_sale=6):
             "v": 1, "hidden": False, "pos": i, "spos": n_sale - 1 - i,
             "slug": "dup-slug" if i in (1, 3) else f"slug-{i}", "tail": f"tail{i % 2}abc",
             "sector": "65" if i < 4 else "66", "society": "soc a" if i < 3 else "soc b",
+            "society_slug": "soc-a" if i < 3 else "soc-b",
             "indexable": i % 2 == 0, "reasons": [], "canonical_slug": None, "project_record": False,
             "in_sitemap": i < 3,
         }
@@ -93,3 +94,9 @@ def test_cors_flag(make_client):
     assert "access-control-allow-origin" not in r.headers
     c2, *_ = make_client()
     assert "access-control-allow-origin" not in c2.get("/v1/health", headers={"Origin": "https://www.homzrealtor.com"}).headers
+
+
+def test_slice_by_society_slug(api):
+    c, ids = api
+    r = c.get("/v1/properties/sale/slice", params={"society_slug": "soc-b", "order": "spos"}).json()
+    assert [e["row"]["id"] for e in r["data"]] == [ids[5], ids[4], ids[3]]
