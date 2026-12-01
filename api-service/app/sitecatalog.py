@@ -70,7 +70,7 @@ class SiteCatalog:
         """The record the site resolves for a unit URL today: the FIRST row (segment order) whose slug matches."""
         if not SLUG_RE.match(slug):
             raise ApiError(404, "NOT_FOUND", "Property not found")
-        flt = {**self._base(category), "site.slug": slug}
+        flt = {**self._base(category), "site.slug": slug, "site.pos": {"$gte": 0}}  # hidden rows have no pos: 404 like the site
         docs = await self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.pos", 1)], limit=1)
         entries = self._entries(docs)
         if not entries or mapping.property_category(docs[0]) != _cat_name(category):
@@ -87,7 +87,7 @@ class SiteCatalog:
         """{id, slug} of every listing sharing an 8-char id tail (the site's moved-slug redirect)."""
         if not TAIL_RE.match(tail):
             return []
-        flt = {**self._base(category), "site.tail": tail}
+        flt = {**self._base(category), "site.tail": tail, "site.pos": {"$gte": 0}}
         docs = await self.gw.find(PROPERTIES, flt, {"site.slug": 1}, sort=[("site.pos", 1)], limit=500)
         return [{"id": d["_id"], "slug": (d.get("site") or {}).get("slug")} for d in docs]
 
