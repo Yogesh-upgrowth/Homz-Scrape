@@ -30,7 +30,7 @@ from app.params import listing_types_for
 AGGREGATES = "site_aggregates"
 SITE_PROJECTS = "site_projects"
 CITY_RE = re.compile(r"^[A-Za-z]{2,12}$")
-MATCH_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{3,239}$")
+MATCH_RE = re.compile(r"^[a-z0-9\-]{1,240}$")  # slugify() output: [a-z0-9-], may start with a dash
 SECTOR_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,59}$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~\-]{0,239}$")
 TAIL_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
