@@ -209,7 +209,7 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         society = request.query_params.get("society") or None
         society_slug = request.query_params.get("society_slug") or None
         order = request.query_params.get("order", "pos")
-        if order not in ("pos", "spos") or (sector and not KEY_RE.match(sector)) or (society and not KEY_RE.match(society)) \n                or (society_slug and not KEY_RE.match(society_slug)):
+        if order not in ("pos", "spos") or (sector and not KEY_RE.match(sector)) or (society and not KEY_RE.match(society)) or (society_slug and not KEY_RE.match(society_slug)):
             raise ApiError(400, "INVALID_PARAMETER", "bad sector, society or order")
         page, limit = site_paging(request, 200, settings.export_max_page_size)
         rows, total = await site().slice(category, sector=sector, society=society, page=page, limit=limit,
