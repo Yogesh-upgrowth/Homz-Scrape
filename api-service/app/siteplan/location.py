@@ -1,4 +1,4 @@
-"""Port of the site's lib/listings/listingLocation.ts (sector token, corridor, named locality).
+r"""Port of the site's lib/listings/listingLocation.ts (sector token, corridor, named locality).
 
 Exactness notes: JS regex semantics are reproduced with re.ASCII (JS \b and /i are ASCII-only
 without the `u` flag) and an explicit JS whitespace class for \s; string offsets are UTF-16 code
