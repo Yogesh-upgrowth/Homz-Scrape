@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import errors
 from app.catalog import Catalog
+from app.sitecatalog import KEY_RE, MAX_IDS, SiteCatalog
 from app.config import Settings
 from app.db import Gateway, get_client
 from app.errors import ApiError
@@ -65,6 +66,20 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         return app.state._catalog
 
     app.state.catalog = catalog
+    app.state._site = None
+
+    def site() -> SiteCatalog:
+        if app.state._site is None:
+            app.state._site = SiteCatalog(catalog().gw, settings)
+        return app.state._site
+
+    if settings.cors_origins:  # browser-side fetches (later); off unless API_CORS_ORIGINS is set
+        from fastapi.middleware.cors import CORSMiddleware
+
+        app.add_middleware(
+            CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET"],
+            allow_headers=["*"], max_age=86400,
+        )
 
     def cached(payload: Any, tags: list[str], *, status: int = 200, extra: dict[str, str] | None = None) -> JSONResponse:
         headers = {"Cache-Control": settings.cache_control, "Vercel-Cache-Tag": ",".join(tags)}
@@ -166,6 +181,72 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         page, limit = export_paging(request)
         rows, total = await catalog().export_projects(kind, page, limit)
         return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"projects:{kind}", "export"])
+
+    # ------------------------------------------------------------------ site plan (precomputed `site` fields)
+    def site_paging(request: Request, default: int, maximum: int) -> tuple[int, int]:
+        try:
+            page = int(request.query_params.get("page", "1"))
+            limit = int(request.query_params.get("limit", str(default)))
+        except ValueError:
+            raise ApiError(400, "INVALID_PARAMETER", "page and limit must be integers") from None
+        if page < 1 or not 1 <= limit <= maximum or (page - 1) * limit > settings.max_skip:
+            raise ApiError(400, "INVALID_PARAMETER", f"page >= 1 and 1 <= limit <= {maximum}")
+        return page, limit
+
+    @app.get("/v1/properties/{category}/site-page")
+    async def property_site_page(category: str, request: Request) -> JSONResponse:
+        check_category(category)
+        only_params(request, "page", "limit")
+        page, limit = site_paging(request, 24, 100)
+        rows, total = await site().site_page(category, page, limit)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "site"])
+
+    @app.get("/v1/properties/{category}/slice")
+    async def property_slice(category: str, request: Request) -> JSONResponse:
+        check_category(category)
+        only_params(request, "sector", "society", "order", "page", "limit")
+        sector = request.query_params.get("sector") or None
+        society = request.query_params.get("society") or None
+        order = request.query_params.get("order", "pos")
+        if order not in ("pos", "spos") or (sector and not KEY_RE.match(sector)) or (society and not KEY_RE.match(society)):
+            raise ApiError(400, "INVALID_PARAMETER", "bad sector, society or order")
+        page, limit = site_paging(request, 200, settings.export_max_page_size)
+        rows, total = await site().slice(category, sector=sector, society=society, page=page, limit=limit, order=order)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "site"])
+
+    @app.get("/v1/properties/{category}/by-ids")
+    async def property_by_ids(category: str, request: Request) -> JSONResponse:
+        check_category(category)
+        only_params(request, "ids")
+        ids = [i for i in request.query_params.get("ids", "").split(",") if i]
+        if not ids or len(ids) > MAX_IDS or not all(_ID_RE.match(i) for i in ids):
+            raise ApiError(400, "INVALID_PARAMETER", f"ids: 1..{MAX_IDS} comma-separated ids")
+        return cached(errors.ok(await site().by_ids(category, ids)), ["homz-api", f"properties:{category}", "site"])
+
+    @app.get("/v1/properties/{category}/by-slug/{slug}")
+    async def property_by_slug(category: str, slug: str) -> JSONResponse:
+        check_category(category)
+        entry = await site().by_slug(category, slug)
+        return cached(errors.ok(entry), ["homz-api", f"properties:{category}", f"property:{entry['row']['id']}", "site"])
+
+    @app.get("/v1/properties/{category}/by-tail/{tail}")
+    async def property_by_tail(category: str, tail: str) -> JSONResponse:
+        check_category(category)
+        return cached(errors.ok(await site().by_tail(category, tail)), ["homz-api", f"properties:{category}", "site"])
+
+    @app.get("/v1/site/aggregates/{agg_id}")
+    async def site_aggregate(agg_id: str) -> JSONResponse:
+        return cached(errors.ok(await site().aggregate(agg_id)), ["homz-api", "aggregates", "site"])
+
+    @app.get("/v1/sitemap/{kind}/units")
+    async def sitemap_units(kind: str, request: Request, page: int = 1) -> JSONResponse:
+        only_params(request, "page")
+        check_category(kind)
+        if page < 1 or page > 1000:
+            raise ApiError(400, "INVALID_PARAMETER", "page out of range")
+        items, total = await site().sitemap_units(kind, page)
+        return cached(errors.page(items, page=page, limit=settings.sitemap_page_size, total=total),
+                      ["homz-api", f"properties:{kind}", "sitemap", "site"])
 
     @app.get("/v1/properties/{category}/{doc_id}")
     async def property_detail(category: str, doc_id: str) -> JSONResponse:

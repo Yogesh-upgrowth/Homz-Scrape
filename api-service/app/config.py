@@ -49,6 +49,8 @@ class Settings:
     rank_fallback: bool = False
     rank_fallback_cap: int = 6000
     median_native: bool = True  # $median needs MongoDB 7.0+ (Atlas Flex is 8.0)
+    # Browser-side fetches (later): allow-list of origins (API_CORS_ORIGINS, comma separated). Empty = no CORS headers.
+    cors_origins: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -76,4 +78,5 @@ class Settings:
             rank_fallback=_bool("API_RANK_FALLBACK", False),
             rank_fallback_cap=_int("API_RANK_FALLBACK_CAP", 6000),
             median_native=_bool("API_MEDIAN_NATIVE", True),
+            cors_origins=tuple(o.strip() for o in os.environ.get("API_CORS_ORIGINS", "").split(",") if o.strip()),
         )

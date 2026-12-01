@@ -1,0 +1,152 @@
+"""Reads of the precomputed `site` fields (Option A): everything the site's whole-segment logic decides is
+stored on each properties document by scripts/backfill_site_plan.py (the `site` subdocument) and in the small
+`site_aggregates` collection by scripts/backfill_site_aggregates.py, so a page needs ONE record or ONE page of
+rows and never a whole segment. Nothing here computes anything; it only looks things up by indexed field.
+
+Stored `site` subdocument (contract, see README "Site plan fields"):
+  hidden            true for withheld listings (no other field)
+  pos               0-based position in the served segment order (= feed order; HIDDEN dropped)
+  spos              0-based position in the site's sorted order (RERA/photo order, what pagination shows)
+  slug, tail        slugForProperty(sanitised row), last 8 chars of the id tail
+  sector, society   listingSectorToken, textKey(extractProjectName)
+  indexable, reasons, canonical_slug, posting_ids, project_record, price_ctx, similar, in_sitemap, ...
+A document that is not served has no `site` field.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any
+
+from app import mapping
+from app.catalog import _both, _cat_name
+from app.config import Settings
+from app.db import PROPERTIES, Gateway
+from app.errors import ApiError
+from app.params import listing_types_for
+
+AGGREGATES = "site_aggregates"
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~\-]{0,239}$")
+TAIL_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9 \-]{0,119}$")
+AGG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9:_.\-]{0,119}$")
+MAX_IDS = 30
+
+PROPERTY_SITE_PROJECTION: dict[str, int] = {**mapping.PROPERTY_PROJECTION, "site": 1}
+# What a card page needs next to each row (the card href inputs) and nothing else.
+PAGE_SITE_KEYS = ("slug", "canonical_slug", "project_record", "indexable", "pos", "spos")
+
+
+def _site_view(doc: dict[str, Any], keys: tuple[str, ...] | None = None) -> dict[str, Any]:
+    site = doc.get("site") or {}
+    if keys is None:
+        return site
+    return {k: site.get(k) for k in keys if k in site}
+
+
+class SiteCatalog:
+    def __init__(self, gw: Gateway, settings: Settings):
+        self.gw = gw
+        self.s = settings
+
+    def _base(self, category: str) -> dict[str, Any]:
+        return {
+            "is_active": True,
+            "city": {"$in": list(self.s.published_cities)},
+            "listing_type": {"$in": listing_types_for(category)},
+        }
+
+    def _entries(self, docs: list[dict], keys: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+        out = []
+        for d in docs:
+            row = mapping.property_row(d, require_publishable=False)
+            if row is not None:
+                out.append({"row": row, "site": _site_view(d, keys)})
+        return out
+
+    # ---------------------------------------------------------------- lookups
+    async def by_slug(self, category: str, slug: str) -> dict[str, Any]:
+        """The record the site resolves for a unit URL today: the FIRST row (segment order) whose slug matches."""
+        if not SLUG_RE.match(slug):
+            raise ApiError(404, "NOT_FOUND", "Property not found")
+        flt = {**self._base(category), "site.slug": slug}
+        docs = await self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.pos", 1)], limit=1)
+        entries = self._entries(docs)
+        if not entries or mapping.property_category(docs[0]) != _cat_name(category):
+            raise ApiError(404, "NOT_FOUND", "Property not found")
+        return entries[0]
+
+    async def by_ids(self, category: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Rows (with `site`) of up to 30 ids, in segment order. Unknown or hidden ids are left out."""
+        flt = {**self._base(category), "_id": {"$in": ids}, "site.pos": {"$gte": 0}}
+        docs = await self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.pos", 1)], limit=len(ids))
+        return self._entries(docs)
+
+    async def by_tail(self, category: str, tail: str) -> list[dict[str, Any]]:
+        """{id, slug} of every listing sharing an 8-char id tail (the site's moved-slug redirect)."""
+        if not TAIL_RE.match(tail):
+            return []
+        flt = {**self._base(category), "site.tail": tail}
+        docs = await self.gw.find(PROPERTIES, flt, {"site.slug": 1}, sort=[("site.pos", 1)], limit=500)
+        return [{"id": d["_id"], "slug": (d.get("site") or {}).get("slug")} for d in docs]
+
+    # ---------------------------------------------------------------- pages
+    async def site_page(self, category: str, page: int, limit: int) -> tuple[list[dict[str, Any]], int]:
+        """Rows of the site's sorted segment [ (page-1)*limit, page*limit ): unfiltered pagination."""
+        start = (page - 1) * limit
+        flt = {**self._base(category), "site.spos": {"$gte": start, "$lt": start + limit}}
+        total_flt = {**self._base(category), "site.spos": {"$gte": 0}}
+        docs, total = await _both(
+            self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.spos", 1)], limit=limit),
+            self.gw.count(PROPERTIES, total_flt),
+        )
+        return self._entries(docs, PAGE_SITE_KEYS), total
+
+    async def slice(
+        self, category: str, *, sector: str | None, society: str | None, page: int, limit: int, order: str
+    ) -> tuple[list[dict[str, Any]], int]:
+        """A bounded slice: the rows of one sector token and/or one society key, in segment (`pos`) or
+        sorted (`spos`) order. For the sector hubs and society comparisons; never a whole segment."""
+        if not sector and not society:
+            raise ApiError(400, "INVALID_PARAMETER", "sector or society is required")
+        flt = {**self._base(category)}
+        if sector:
+            flt["site.sector"] = sector
+        if society:
+            flt["site.society"] = society
+        key = "site.spos" if order == "spos" else "site.pos"
+        docs, total = await _both(
+            self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[(key, 1)], skip=(page - 1) * limit, limit=limit),
+            self.gw.count(PROPERTIES, flt),
+        )
+        return self._entries(docs, PAGE_SITE_KEYS), total
+
+    # ---------------------------------------------------------------- aggregates, sitemap
+    async def aggregate(self, agg_id: str) -> dict[str, Any]:
+        if not AGG_ID_RE.match(agg_id):
+            raise ApiError(404, "NOT_FOUND", "Aggregate not found")
+        doc = await self.gw.find_one(AGGREGATES, {"_id": agg_id}, {})
+        if doc is None:
+            raise ApiError(404, "NOT_FOUND", "Aggregate not found")
+        doc = mapping.decode_bson(doc)
+        doc.pop("_id", None)
+        return doc
+
+    async def sitemap_units(self, category: str, page: int) -> tuple[list[dict[str, Any]], int]:
+        """Unit pages the site's sitemap lists (site.in_sitemap), in segment order: slug + lastmod."""
+        size = self.s.sitemap_page_size
+        flt = {**self._base(category), "site.in_sitemap": True}
+        docs, total = await _both(
+            self.gw.find(
+                PROPERTIES, flt, {"site.slug": 1, "scraped_at": 1, "last_seen_at": 1},
+                sort=[("site.pos", 1)], skip=(page - 1) * size, limit=size,
+            ),
+            self.gw.count(PROPERTIES, flt),
+        )
+        items = []
+        for d in docs:
+            d = mapping.decode_bson(d)
+            dates = [x for x in (d.get("scraped_at"), d.get("last_seen_at")) if isinstance(x, datetime)]
+            items.append({"slug": (d.get("site") or {}).get("slug"), "updatedAt": max(dates).isoformat() if dates else None})
+        return items, total
