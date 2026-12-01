@@ -233,3 +233,37 @@ class SiteCatalog:
             self.gw.count(SITE_PROJECTS, flt),
         )
         return [self._project(d) for d in docs], total
+
+    # ---------------------------------------------------------------- readiness (operator check, never cached)
+    REQUIRED_AGGREGATES = (
+        "facets", "meta", "sector_counts", "location_hubs", "city_cuts", "city_market", "sitemap", "other_area_units", "society_markets",
+    )
+
+    async def readiness(self) -> dict[str, Any]:
+        """Is the derived data complete? A site in api mode against an API that is not READY answers 404 for every unit
+        page (a unit with no `site.slug` does not exist) and the site caches those 404s, so check this before the flip.
+        `ready` is true when every active listing has its plan and filter keys, and every aggregate and the stored
+        catalogue exist."""
+        out: dict[str, Any] = {"properties": {}, "problems": []}
+        for slug in ("sale", "rent", "commercial", "pg"):
+            base = self._base(slug)
+            served = await self.gw.count(PROPERTIES, base)
+            planned = await self.gw.count(PROPERTIES, {**base, "site.spos": {"$gte": 0}})
+            hidden = await self.gw.count(PROPERTIES, {**base, "site.hidden": True})
+            filt = await self.gw.count(PROPERTIES, {**base, "site.f": {"$exists": True}})
+            out["properties"][slug] = {"active": served, "with_plan": planned, "hidden": hidden, "with_filter_keys": filt}
+            if served and planned + hidden < served:
+                out["problems"].append(f"{slug}: {served - planned - hidden} active listings have no site plan (run backfill_site_plan.py)")
+            if planned and filt < planned:
+                out["problems"].append(f"{slug}: {planned - filt} planned listings have no filter keys (run backfill_site_plan.py)")
+        have = {d["_id"] for d in await self.gw.find(AGGREGATES, {}, {"_id": 1}, limit=500)}
+        need = [f"properties:{c}:{n}" for c in ("sale", "rent") for n in self.REQUIRED_AGGREGATES] + ["properties:sale:sector_psf", "projects:ggn:sectors"]
+        missing = [a for a in need if a not in have]
+        if missing:
+            out["problems"].append("missing aggregates: " + ", ".join(missing[:12]) + (" ..." if len(missing) > 12 else ""))
+        catalogue = await self.gw.count(SITE_PROJECTS, {"city": "ggn", "ord": {"$gte": 0}})
+        out["catalogue_projects"] = catalogue
+        if catalogue == 0:
+            out["problems"].append("stored project catalogue is empty (run build-derived-aggregates.mjs + backfill_site_catalogue.py)")
+        out["ready"] = not out["problems"]
+        return out

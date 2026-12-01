@@ -262,6 +262,11 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         check_category(category)
         return cached(errors.ok(await site().by_tail(category, tail)), ["homz-api", f"properties:{category}", "site"])
 
+    @app.get("/v1/site/status")
+    async def site_status() -> JSONResponse:
+        """Operator check before flipping the site to api mode: is the derived data complete? Never cached."""
+        return JSONResponse(errors.ok(await site().readiness()), headers={"Cache-Control": "no-store"})
+
     @app.get("/v1/site/projects/{city}/by-slug/{slug}")
     async def site_project_by_slug(city: str, slug: str) -> JSONResponse:
         data = await site().project_by_slug(city, slug)

@@ -46,8 +46,15 @@ def chunks(items: list[str], n: int):
         yield items[i:i + n]
 
 
-def build_tags(categories: set[str], property_ids: dict[str, set[str]], project_ids: dict[str, set[str]]) -> list[str]:
+#: responses of the derived data (site plan, aggregates, stored project catalogue) carry these tags; a derived step that
+#: wrote anything must purge them even when no listing changed (the plan depends on the clock and on the whole segment)
+DERIVED_TAGS = {"aggregates", "sitemap", "site", "projects:site"}
+
+
+def build_tags(categories: set[str], property_ids: dict[str, set[str]], project_ids: dict[str, set[str]], derived: bool = False) -> list[str]:
     tags = {"aggregates", "sitemap"}
+    if derived:
+        tags |= DERIVED_TAGS
     for c in categories:
         tags.add(f"properties:{c}" if c in {"sale", "rent", "commercial", "pg"} else f"projects:{c}")
     total = sum(map(len, property_ids.values())) + sum(map(len, project_ids.values()))
@@ -98,6 +105,9 @@ def main() -> int:
     ap.add_argument("--since-hours", type=float)
     ap.add_argument("--uri")
     ap.add_argument("--best-effort", action="store_true")
+    ap.add_argument("--derived", action="store_true",
+                    help="also purge the derived-data tags (site, projects:site, aggregates, sitemap) even when no listing changed: "
+                         "use after backfill_site_plan / backfill_site_aggregates / backfill_site_catalogue")
     add_apply_flag(ap)
     args = ap.parse_args()
     apply = require_apply_allowed(args)
@@ -116,10 +126,10 @@ def main() -> int:
         else:
             c2, pids, prj = changed_since(ro[os.environ.get("HOMZ_MONGODB_DATABASE", "homz")], args.since_hours)
             cats |= c2
-    if not cats:
+    if not cats and not args.derived:
         print("nothing to purge")
         return 0
-    tags = build_tags(cats, pids, prj)
+    tags = build_tags(cats, pids, prj, derived=args.derived)
     print(f"== refresh_cache [{'APPLY' if apply else 'DRY RUN (no request sent)'}] {len(tags)} tag(s), {len(list(chunks(tags, MAX_TAGS_PER_CALL)))} call(s)")
     for t in tags[:30]:
         print("  ", t)
