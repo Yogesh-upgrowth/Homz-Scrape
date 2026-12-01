@@ -2,6 +2,7 @@
   "version": 2,
   "framework": null,
   "buildCommand": "node scripts/split-feed.js",
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ':(exclude)api-service'",
   "outputDirectory": "public",
   "headers": [
     {
