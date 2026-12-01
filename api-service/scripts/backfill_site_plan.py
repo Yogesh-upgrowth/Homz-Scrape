@@ -20,6 +20,7 @@ posting_ids (only on the posting that represents a unit), project_record, price_
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections import Counter
@@ -32,6 +33,7 @@ from app import mapping  # noqa: E402
 from app.catalog import property_filter  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.localenv import mask_uri  # noqa: E402
+from app.main import _json_default  # noqa: E402
 from app.params import CATEGORY_SLUGS, ListQuery  # noqa: E402
 from app.siteplan.build import build_site_plan  # noqa: E402
 from app.writeguard import add_apply_flag, require_apply_allowed  # noqa: E402
@@ -49,7 +51,8 @@ def segment_rows(db, category: str, settings: Settings, limit: int | None = None
     for d in docs:
         row = mapping.property_row(d)
         if row is not None:
-            out.append((d, row))
+            # the site reads these rows as JSON (Decimal -> number, exactly like the API response)
+            out.append((d, json.loads(json.dumps(row, default=_json_default))))
     if limit:
         out = out[:limit]
     return out

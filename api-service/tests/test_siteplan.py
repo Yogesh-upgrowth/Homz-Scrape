@@ -19,7 +19,7 @@ from app.siteplan.slug import extract_project_name, slug_for_property, slugify
 from app.siteplan.unitfacts import area_sqft_from, deposit_from, facing_from, floor_from, floor_label
 
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "siteplan_golden.json").read_text(encoding="utf8"))
-FIELDS = ["pos", "spos", "slug", "tail", "sector", "society", "indexable", "reasons", "canonical_slug", "posting_ids",
+FIELDS = ["pos", "spos", "slug", "tail", "sector", "society", "society_slug", "indexable", "reasons", "canonical_slug", "posting_ids",
           "project_record", "price_ctx", "similar", "in_sitemap"]
 
 

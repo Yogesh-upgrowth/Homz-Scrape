@@ -9,6 +9,7 @@ process.env.TZ = "UTC";
 const fs = require("fs");
 const path = require("path");
 const [feedPath, siteDir, category, nowIso, limitArg] = process.argv.slice(2);
+const STRIDE = parseInt(process.env.ORACLE_HEAVY_STRIDE || "1", 10); // price_ctx/similar are O(N) per listing in the TS: sample every STRIDE-th
 if (!feedPath || !siteDir || !category || !nowIso) {
   console.error("usage: node ts_plan_oracle.js <feed.json> <site dir> <category> <now ISO> [limit]");
   process.exit(2);
@@ -57,6 +58,7 @@ const { sanitizeSegment, isProjectRecord } = site.require("@/lib/intelligence/da
 const { indexPlanFor } = site.require("@/lib/listings/segmentIndexPlan");
 const { reviewListing } = site.require("@/lib/intelligence/publishGate");
 const { slugForProperty, extractProjectName } = site.require("@/lib/intelligence/property-view");
+const { slugify } = site.require("@/components/utils/slugify");
 const { listingSectorToken } = site.require("@/lib/listings/listingLocation");
 const { sectorPriceContext } = site.require("@/lib/intelligence/listingContext");
 const { similarListings } = site.require("@/lib/intelligence/get-listing-record");
@@ -104,10 +106,13 @@ segment.forEach((p, i) => {
     reasons: d.reasons,
     canonical_slug: d.canonicalSlug,
     project_record: isProjectRecord(p),
-    price_ctx: sectorPriceContext(p, segment),
-    similar: similarListings(p, token, segment, category, "gurgaon"),
     in_sitemap: inSitemap.get(p.id) === true,
   };
+  { const nm = extractProjectName(p); const ss = nm ? slugify(nm) : ""; if (ss.length >= 4) site.society_slug = ss; }
+  if (i % STRIDE === 0) {
+    site.price_ctx = sectorPriceContext(p, segment);
+    site.similar = similarListings(p, token, segment, category, "gurgaon");
+  }
   if (d.postingIds && d.postingIds.length) site.posting_ids = d.postingIds;
   out[p.id] = site;
 });

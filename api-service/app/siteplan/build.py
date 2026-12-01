@@ -20,7 +20,7 @@ from .pricectx import price_contexts
 from .review import review_indexable
 from .sanitize import is_project_record, sanitize_listing
 from .similar import similar_ids
-from .slug import extract_project_name, id_tail, slug_for_property
+from .slug import extract_project_name, id_tail, slug_for_property, slugify
 from .textutil import text_key
 
 SITE_PLAN_VERSION = 1
@@ -73,6 +73,10 @@ def build_site_plan(rows: Sequence[dict[str, Any]], category: str, now: datetime
             "reasons": d["reasons"],
             "canonical_slug": d["canonicalSlug"],
         }
+        name = extract_project_name(p)
+        soc_slug = slugify(name) if name else ""
+        if len(soc_slug) >= 4:  # listingsByProject skips shorter keys
+            site["society_slug"] = soc_slug
         if d.get("postingIds"):
             site["posting_ids"] = d["postingIds"]
         site["project_record"] = is_project_record(p)

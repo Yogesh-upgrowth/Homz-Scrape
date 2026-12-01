@@ -33,16 +33,17 @@ from app.siteplan.build import build_site_plan  # noqa: E402
 FEED = ROOT.parent / "data" / "feed"
 DEFAULT_SITE = Path(os.environ.get("HOMZ_SITE_DIR", r"C:\Users\MD INTEKHAB ALAM\Desktop\Yogesh\Homzrealtor-api"))
 CATEGORY = {"ggnSaleProperties": "Sale", "ggnRentProperties": "Rent", "ggnCommercialProperties": "Commercial", "ggnPgProperties": "Pg"}
-FIELDS = ["pos", "spos", "slug", "tail", "sector", "society", "indexable", "reasons", "canonical_slug", "posting_ids",
+FIELDS = ["pos", "spos", "slug", "tail", "sector", "society", "society_slug", "indexable", "reasons", "canonical_slug", "posting_ids",
           "project_record", "price_ctx", "similar", "in_sitemap"]
 
 
-def ts_oracle(segment: str, site: Path, now_iso: str, limit: int | None) -> dict:
+def ts_oracle(segment: str, site: Path, now_iso: str, limit: int | None, stride: int = 1) -> dict:
     cmd = ["node", "--max-old-space-size=8192", str(ROOT / "scripts" / "ts_plan_oracle.js"),
            str(FEED / f"{segment}.json"), str(site), CATEGORY[segment], now_iso]
     if limit:
         cmd.append(str(limit))
-    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8", check=True, timeout=3600)
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8", check=True, timeout=7200,
+                         env={**os.environ, "ORACLE_HEAVY_STRIDE": str(stride)})
     return json.loads(out.stdout)
 
 
@@ -58,10 +59,10 @@ def same(a, b) -> bool:
     return a == b
 
 
-def check(segment: str, site: Path, now: datetime, limit: int | None) -> dict:
+def check(segment: str, site: Path, now: datetime, limit: int | None, stride: int = 1) -> dict:
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     t0 = time.time()
-    oracle = ts_oracle(segment, site, now_iso, limit)
+    oracle = ts_oracle(segment, site, now_iso, limit, stride)
     t_ts = time.time() - t0
     rows = json.loads((FEED / f"{segment}.json").read_text(encoding="utf8"))["results"]
     if limit:
@@ -81,6 +82,8 @@ def check(segment: str, site: Path, now: datetime, limit: int | None) -> dict:
             ev, gv = e.get(f), g.get(f)
             if f == "posting_ids" and ev is None and gv is None:
                 continue
+            if f in ("price_ctx", "similar") and f not in e:
+                continue  # sampled out (ORACLE_HEAVY_STRIDE)
             if not same(ev, gv):
                 diffs[f].append((rid, ev, gv))
     hidden_ok = all(
@@ -95,6 +98,7 @@ def check(segment: str, site: Path, now: datetime, limit: int | None) -> dict:
         "field_diffs": {f: len(v) for f, v in diffs.items()},
         "indexable": sum(1 for v in exp.values() if v["indexable"]),
         "in_sitemap": sum(1 for v in exp.values() if v["in_sitemap"]),
+        "heavy_checked": sum(1 for v in exp.values() if "price_ctx" in v),
     }
     summary["exact"] = not missing and not extra and hidden_ok and order_ok and all(len(v) == 0 for v in diffs.values())
     for f, v in diffs.items():
@@ -108,6 +112,7 @@ def main() -> int:
     ap.add_argument("--site", default=str(DEFAULT_SITE))
     ap.add_argument("--segments", default=",".join(CATEGORY))
     ap.add_argument("--now", action="append", help="pinned ISO instant (repeatable); default 2026-12-01 and +40d, +200d")
+    ap.add_argument("--heavy-stride", type=int, default=1, help="check price_ctx/similar on every Nth listing only (the TS is O(N) per listing)")
     ap.add_argument("--limit", type=int, help="only the first N feed rows (boundary tests)")
     args = ap.parse_args()
     base = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -116,7 +121,7 @@ def main() -> int:
     ok = True
     for seg in args.segments.split(","):
         for now in nows:
-            s = check(seg, Path(args.site), now, args.limit)
+            s = check(seg, Path(args.site), now, args.limit, args.heavy_stride)
             print(json.dumps(s))
             ok = ok and s["exact"]
     print("PARITY:", "EXACT" if ok else "DIFFERENCES FOUND")
