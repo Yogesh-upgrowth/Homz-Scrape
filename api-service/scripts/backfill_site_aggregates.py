@@ -143,7 +143,8 @@ def differs(old: dict | None, new: dict) -> bool:
     return json.loads(json.dumps(strip(old), default=str)) != json.loads(json.dumps(strip(new), default=str))
 
 
-SITE_PROJECTION = {**mapping.PROPERTY_PROJECTION, "site.pos": 1, "site.comparison": 1}
+SITE_PROJECTION = {**mapping.PROPERTY_PROJECTION, "site.pos": 1, "site.comparison": 1,
+                   "site.corridor": 1, "site.locality": 1}
 
 
 def _load(db, slug: str, limit: int | None):
@@ -153,8 +154,38 @@ def _load(db, slug: str, limit: int | None):
     return docs, segment_rows(docs)
 
 
+def _write_location(docs: list[dict], rows: list[dict], raw_db, apply: bool) -> dict:
+    """site.corridor / site.locality (listingCorridorSlug, listingLocalitySlug on the sanitised row) so the
+    API can serve a corridor or locality hub's rows as an indexed slice. Dot-path $set: other site fields
+    are never touched; docs without site.pos (no plan yet) are skipped."""
+    from app.siteplan import sanitize as SZ
+    from app.siteplan.aggregates import HIDDEN_LISTING_IDS
+    from app.siteplan.location import listing_corridor_slug, listing_locality_slug
+
+    stored = {d["_id"]: d for d in docs}
+    updates, no_plan = [], 0
+    for r in rows:
+        if (r.get("id") or "") in HIDDEN_LISTING_IDS:
+            continue
+        p = SZ.sanitize_listing(r)
+        d = stored.get(r.get("id"))
+        if d is None or (d.get("site") or {}).get("pos") is None:
+            no_plan += 1
+            continue
+        want = {"site.corridor": listing_corridor_slug(p), "site.locality": listing_locality_slug(p)}
+        have = d.get("site") or {}
+        if have.get("corridor") != want["site.corridor"] or have.get("locality") != want["site.locality"]:
+            updates.append((r["id"], want))
+    if apply and updates:
+        from pymongo import UpdateOne
+
+        for i in range(0, len(updates), BATCH):
+            raw_db["properties"].bulk_write([UpdateOne({"_id": rid}, {"$set": w}) for rid, w in updates[i : i + BATCH]], ordered=False)
+    return {"to_write": len(updates), "skipped_no_site_plan": no_plan}
+
+
 def run(db, *, raw_db=None, apply: bool = False, categories=tuple(CATEGORIES), now: datetime | None = None,
-        limit: int | None = None, with_comparison: bool = False) -> dict:
+        limit: int | None = None, with_comparison: bool = False, with_location: bool = False) -> dict:
     now = now or datetime.now(timezone.utc)
     out: dict = {}
     loaded: dict = {}
@@ -175,6 +206,8 @@ def run(db, *, raw_db=None, apply: bool = False, categories=tuple(CATEGORIES), n
 
             raw_db[COLLECTION].bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in changed], ordered=False)
         out[slug] = {"rows": len(rows), "docs": len(aggs), "to_write": len(changed), "bytes": sizes}
+        if with_location:
+            out[slug]["location"] = _write_location(docs, rows, raw_db, apply)
         if with_comparison and category in ("Sale", "Rent"):
             other = "rent" if slug == "sale" else "sale"
             comps = comparisons_for(rows, get(other)[1], category)
@@ -207,6 +240,8 @@ def main() -> int:
     ap.add_argument("--with-comparison", action="store_true",
                     help="also store each Sale/Rent listing's unit comparison block as site.comparison "
                          "(~1 KB per listing; only on docs that already have site.pos from backfill_site_plan.py)")
+    ap.add_argument("--with-location", action="store_true",
+                    help="also store site.corridor and site.locality (indexed-slice keys for corridor and locality hubs)")
     add_apply_flag(ap)
     args = ap.parse_args()
     apply = require_apply_allowed(args)
@@ -219,9 +254,11 @@ def main() -> int:
         return 1
     raw_db = raw_client(uri)[dbname] if apply else None
     summary = run(ro[dbname], raw_db=raw_db, apply=apply, categories=tuple(args.categories.split(",")), limit=args.limit,
-                  with_comparison=args.with_comparison)
+                  with_comparison=args.with_comparison, with_location=args.with_location)
     for slug, s in summary.items():
         print(f"  {slug}: rows={s['rows']} docs={s['docs']} {'written' if apply else 'would write'}={s['to_write']} bytes={s['bytes']}")
+        if "location" in s:
+            print(f"    location: {s['location']}")
         if "comparison" in s:
             print(f"    comparison: {s['comparison']}")
     return 0

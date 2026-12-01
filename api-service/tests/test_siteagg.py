@@ -315,3 +315,18 @@ def test_script_with_comparison_writes_only_on_docs_with_a_site_plan(sample):
     again = BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, with_comparison=True, categories=("sale", "rent"))
     assert again["sale"]["comparison"]["to_write"] == 0 and again["rent"]["comparison"]["to_write"] == 0
     assert all(d["site"]["slug"] == "x" for d in raw["properties"].find({"_id": {"$in": list(with_cmp)}}))  # other site fields kept
+
+
+def test_script_with_location_sets_only_dotted_fields(sample):
+    raw = mongomock.MongoClient()["homz"]
+    docs = [FX.property_doc(r) for r in sample["sale"][:60]]
+    for d in docs:
+        d["site"] = {"pos": 1, "slug": "keep"}
+    raw["properties"].insert_many(copy.deepcopy(docs))
+    ro = ReadOnlyDatabase(_DB(raw, _NoMaxTime))
+    BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, categories=("sale",), with_location=True)
+    got = list(raw["properties"].find())
+    assert all(d["site"]["slug"] == "keep" and d["site"]["pos"] == 1 for d in got)
+    assert any(d["site"].get("corridor") or d["site"].get("locality") for d in got) or all("corridor" in d["site"] for d in got)
+    again = BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, categories=("sale",), with_location=True)
+    assert again["sale"]["location"]["to_write"] == 0
