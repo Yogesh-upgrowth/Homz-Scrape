@@ -10,6 +10,10 @@ runs the site's sanitizeSegment port, builds the sitemap's index plan with the p
 app.siteplan.aggregates.build_aggregates (parity-gated against the site's TS by
 scripts/check_aggregate_parity.py).
 
+--with-comparison additionally stores `site.comparison` (the unit page's comparison block, see
+app/siteplan/comparison.py; parity-gated by scripts/check_comparison_parity.py) on each Sale/Rent
+document that already has `site.pos`.
+
 Run it AFTER scripts/backfill_site_plan.py (same sanitised rows and plan), after display_rank and the
 feed snapshot: ensure_indexes -> backfill_display_rank (+ --feed-snapshot once) -> backfill_site_plan
 -> backfill_site_aggregates.
@@ -40,6 +44,7 @@ from app.writeguard import add_apply_flag, require_apply_allowed  # noqa: E402
 CATEGORIES = {"sale": "Sale", "rent": "Rent", "commercial": "Commercial", "pg": "Pg"}
 COLLECTION = "site_aggregates"
 VERSION = 1
+BATCH = 500
 
 
 def segment_rows(docs: list[dict]) -> list[dict]:
@@ -96,6 +101,37 @@ def _plain(v):
     return v
 
 
+def comparisons_for(raw_rows: list[dict], raw_other_rows: list[dict], category: str) -> dict[str, dict]:
+    """{listing id: unit comparison} for every served listing of a Sale/Rent segment (feed rows in feed
+    order, NOT yet sanitised; the opposite side's rows are needed for the rent/yield sentence)."""
+    from app.siteplan import comparison as C
+    from app.siteplan import pricectx as PC
+    from app.siteplan import sanitize as SZ
+    from app.siteplan import slug as SL
+    from app.siteplan import unitfacts as UF
+    from app.siteplan.aggregates import HIDDEN_LISTING_IDS
+    from app.siteplan.location import listing_sector_token
+
+    if category not in ("Sale", "Rent"):
+        return {}
+    prep = lambda rows: [p for p in (SZ.sanitize_listing(r) for r in rows) if (p.get("id") or "") not in HIDDEN_LISTING_IDS]  # noqa: E731
+    rows, other = prep(raw_rows), prep(raw_other_rows)
+    facts: dict[int, dict] = {}
+
+    def facts_of(p: dict) -> dict:
+        k = id(p)
+        if k not in facts:
+            facts[k] = UF.unit_facts(p)
+        return facts[k]
+
+    ctxs = PC.price_contexts(rows, [listing_sector_token(p) for p in rows])
+    res = C.build_segment_comparisons(
+        rows, other, category, facts_of=facts_of, floor_label=UF.floor_label,
+        society_of=SL.extract_project_name, price_contexts=ctxs,
+    )
+    return {p["id"]: c for p, c in zip(rows, res) if p.get("id")}
+
+
 def stored_form(agg_id: str, payload: dict, now: datetime) -> dict:
     return {"_id": agg_id, "data": _plain(json.loads(json.dumps(payload))), "v": VERSION, "updated_at": now}
 
@@ -107,17 +143,25 @@ def differs(old: dict | None, new: dict) -> bool:
     return json.loads(json.dumps(strip(old), default=str)) != json.loads(json.dumps(strip(new), default=str))
 
 
+SITE_PROJECTION = {**mapping.PROPERTY_PROJECTION, "site.pos": 1, "site.comparison": 1}
+
+
+def _load(db, slug: str, limit: int | None):
+    flt = property_filter(slug, ListQuery(), Settings())
+    cursor = db["properties"].find(flt, SITE_PROJECTION, max_time_ms=120000)
+    docs = list(cursor.limit(limit) if limit else cursor)
+    return docs, segment_rows(docs)
+
+
 def run(db, *, raw_db=None, apply: bool = False, categories=tuple(CATEGORIES), now: datetime | None = None,
-        limit: int | None = None) -> dict:
+        limit: int | None = None, with_comparison: bool = False) -> dict:
     now = now or datetime.now(timezone.utc)
-    settings = Settings()
     out: dict = {}
+    loaded: dict = {}
+    get = lambda slug: loaded.setdefault(slug, _load(db, slug, limit))  # noqa: E731
     for slug in categories:
         category = CATEGORIES[slug]
-        flt = property_filter(slug, ListQuery(), settings)
-        cursor = db["properties"].find(flt, mapping.PROPERTY_PROJECTION, max_time_ms=120000)
-        docs = list(cursor.limit(limit) if limit else cursor)
-        rows = segment_rows(docs)
+        docs, rows = get(slug)
         aggs = build_for_category(rows, category, now)
         changed, sizes = [], {}
         for name, payload in aggs.items():
@@ -131,6 +175,26 @@ def run(db, *, raw_db=None, apply: bool = False, categories=tuple(CATEGORIES), n
 
             raw_db[COLLECTION].bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in changed], ordered=False)
         out[slug] = {"rows": len(rows), "docs": len(aggs), "to_write": len(changed), "bytes": sizes}
+        if with_comparison and category in ("Sale", "Rent"):
+            other = "rent" if slug == "sale" else "sale"
+            comps = comparisons_for(rows, get(other)[1], category)
+            stored = {d["_id"]: d for d in docs}
+            updates, no_plan = [], 0
+            for rid, c in comps.items():
+                d = stored.get(rid)
+                if d is None or (d.get("site") or {}).get("pos") is None:
+                    no_plan += 1  # site plan not stored for this doc yet: run backfill_site_plan.py first
+                    continue
+                c = _plain(json.loads(json.dumps(c)))
+                if (d.get("site") or {}).get("comparison") != c:
+                    updates.append((rid, c))
+            if apply and updates:
+                from pymongo import UpdateOne
+
+                for i in range(0, len(updates), BATCH):
+                    raw_db["properties"].bulk_write(
+                        [UpdateOne({"_id": rid}, {"$set": {"site.comparison": c}}) for rid, c in updates[i : i + BATCH]], ordered=False)
+            out[slug]["comparison"] = {"computed": len(comps), "to_write": len(updates), "skipped_no_site_plan": no_plan}
     return out
 
 
@@ -140,6 +204,9 @@ def main() -> int:
     ap.add_argument("--database")
     ap.add_argument("--categories", default=",".join(CATEGORIES))
     ap.add_argument("--limit", type=int, help="scan at most N documents per category (testing)")
+    ap.add_argument("--with-comparison", action="store_true",
+                    help="also store each Sale/Rent listing's unit comparison block as site.comparison "
+                         "(~1 KB per listing; only on docs that already have site.pos from backfill_site_plan.py)")
     add_apply_flag(ap)
     args = ap.parse_args()
     apply = require_apply_allowed(args)
@@ -151,9 +218,12 @@ def main() -> int:
         print(f"!! cannot connect: {error}")
         return 1
     raw_db = raw_client(uri)[dbname] if apply else None
-    summary = run(ro[dbname], raw_db=raw_db, apply=apply, categories=tuple(args.categories.split(",")), limit=args.limit)
+    summary = run(ro[dbname], raw_db=raw_db, apply=apply, categories=tuple(args.categories.split(",")), limit=args.limit,
+                  with_comparison=args.with_comparison)
     for slug, s in summary.items():
         print(f"  {slug}: rows={s['rows']} docs={s['docs']} {'written' if apply else 'would write'}={s['to_write']} bytes={s['bytes']}")
+        if "comparison" in s:
+            print(f"    comparison: {s['comparison']}")
     return 0
 
 

@@ -14,6 +14,7 @@ from app.readonly import ReadOnlyDatabase
 from app.siteplan import aggregates as A
 from app.siteplan import facets as F
 from app.siteplan import filters as FL
+from app.siteplan import comparison as C
 from app.siteplan import hubcuts as HC
 from app.siteplan import location as L
 
@@ -209,7 +210,10 @@ class _Shim:
 
     def bulk_write(self, ops, ordered=False):
         for op in ops:
-            self._c.replace_one(op._filter, op._doc, upsert=True)
+            if any(k.startswith("$") for k in op._doc):
+                self._c.update_one(op._filter, op._doc)
+            else:
+                self._c.replace_one(op._filter, op._doc, upsert=True)
 
 
 class _DB:
@@ -247,3 +251,67 @@ def test_script_apply_refused_without_env_gate():
     env = {k: v for k, v in os.environ.items() if k != "HOMZ_ALLOW_WRITES"}
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "backfill_site_aggregates.py"), "--apply", "--uri", "mongodb://127.0.0.1:1/x"], capture_output=True, text=True, env=env)
     assert r.returncode == 2 and "HOMZ_ALLOW_WRITES=1" in r.stderr
+
+
+# ---- unit comparison (unitComparison.ts) -----------------------------------------------------------
+
+def test_js_number_formatting():
+    assert C.js_to_fixed(1.125, 2) == "1.13"  # JS toFixed: tie goes up (Python's '%.2f' gives 1.12)
+    assert C.js_to_fixed(0.005, 2) == "0.01" and C.js_to_fixed(2.5, 0) == "3"
+    assert C.format_inr(11_250_000) == "₹1.13 Cr"
+    assert C.format_inr(2_500_000) == "₹25 Lakh" and C.format_inr(2_550_000) == "₹25.50 Lakh"
+    assert C.format_inr(99_999.5) == "₹1,00,000"  # under 1 lakh: exact rupees, halfExpand
+    assert C.format_inr_exact(12345678) == "₹1,23,45,678" and C.format_inr_exact(0) == "₹0"
+    assert C.format_inr_exact(None) is None
+    assert C.to_locale_en_in(1234567.5) == "12,34,568"
+
+
+def test_ordinal_matches_js_array_quirks():
+    # JS: suffix[(v-20)%10] || suffix[v] || suffix[0]; negative indexes are undefined, not wrapped
+    assert [C.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111)] == [
+        "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th"]
+
+
+def test_bhk_key_and_words():
+    assert C.bhk_key_of({"bedrooms": 2.5}) == "3"  # Math.round, half up
+    assert C.bhk_key_of({"bedrooms": 9}) == "6"
+    assert C.bhk_key_of({"configuration": "3 BHK"}) == "3" and C.bhk_key_of({"title": "Studio flat"}) == "studio"
+    assert C.bhk_key_of({}) == "other"
+    assert C.bhk_words("3") == "three-bedroom" and C.bhk_words("6") == "6+ BHK" and C.bhk_numeric("6") == "6+ BHK"
+
+
+def test_comparison_society_rank_and_yield():
+    def u(i, price, side_rent=False, area=1000):
+        return {"id": "m:%d" % i, "propertyType": "apartment", "bedrooms": 2, "areaValue": area,
+                "priceValue": None if side_rent else price, "rentMonthly": price if side_rent else None}
+
+    facts = lambda p: {"floor": None, "facing": None, "furnishing": None}  # noqa: E731
+    cmp = C.Comparer(facts, lambda f: "")
+    mk = lambda lst: C.Rows(lst, facts, lambda f: "")  # noqa: E731
+    sale = [u(i, 9_000_000 + i * 500_000, area=1000 + i) for i in range(5)]
+    rent = [u(100 + i, 30_000 + i * 1000, True, area=1000 + i) for i in range(4)]
+    out = cmp.build(sale[0], mk(sale), None, mk(rent), None, side="sale", society_name="Green Heights", sector_label=None, sector_price=None)
+    assert out["comparisons"] == 3 and len(out["sentences"]) == len(out["facts"]) == 3
+    assert out["sentences"][0].startswith("At ₹9,000 per sq ft this is the lowest of the 5 two-bedroom flats listed for sale in Green Heights")
+    assert out["facts"][-1]["label"] == "Gross yield"
+    # no BHK -> nothing is said
+    assert cmp.build({"id": "x", "propertyType": "plot"}, None, None, None, None, side="sale", society_name="S", sector_label=None, sector_price=None)["comparisons"] == 0
+
+
+def test_script_with_comparison_writes_only_on_docs_with_a_site_plan(sample):
+    raw = mongomock.MongoClient()["homz"]
+    docs = [FX.property_doc(r) for r in sample["sale"][:60] + sample["rent"][:60]]
+    planned = {d["_id"] for d in docs[:30]}
+    for d in docs:
+        if d["_id"] in planned:
+            d["site"] = {"pos": 1, "slug": "x"}
+    raw["properties"].insert_many(copy.deepcopy(docs))
+    ro = ReadOnlyDatabase(_DB(raw, _NoMaxTime))
+    dry = BSA.run(ro, with_comparison=True, categories=("sale", "rent"))
+    assert dry["sale"]["comparison"]["to_write"] > 0 and raw["properties"].count_documents({"site.comparison": {"$exists": True}}) == 0
+    BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, with_comparison=True, categories=("sale", "rent"))
+    with_cmp = {d["_id"] for d in raw["properties"].find({"site.comparison": {"$exists": True}})}
+    assert with_cmp and with_cmp <= planned  # only docs that already had site.pos
+    again = BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, with_comparison=True, categories=("sale", "rent"))
+    assert again["sale"]["comparison"]["to_write"] == 0 and again["rent"]["comparison"]["to_write"] == 0
+    assert all(d["site"]["slug"] == "x" for d in raw["properties"].find({"_id": {"$in": list(with_cmp)}}))  # other site fields kept
