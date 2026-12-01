@@ -12,7 +12,7 @@ the plan depends on the whole segment (duplicates, photo sharing, sector medians
 All the logic lives in app/siteplan (pure; parity-checked against the site's TypeScript by
 scripts/check_plan_parity.py). Reads documents only from Mongo; the feed files are not used.
 
-Stored `site` subdocument (v 1): pos, spos, slug, tail, sector, society, indexable, reasons, canonical_slug,
+Stored `site` subdocument (v 1): f (filter keys: site/filterkeys.py), pos, spos, slug, tail, sector, society, indexable, reasons, canonical_slug,
 posting_ids (only on the posting that represents a unit), project_record, price_ctx, similar, in_sitemap; or
 {v, hidden:true, slug, in_sitemap} for a hidden listing.
 """
@@ -39,6 +39,29 @@ from app.siteplan.build import build_site_plan  # noqa: E402
 from app.writeguard import add_apply_flag, require_apply_allowed  # noqa: E402
 
 BATCH = 500
+# every key build_site_plan() can emit; the plan owns exactly these. Other steps own site.corridor / site.locality /
+# site.comparison (backfill_site_aggregates.py): a plan re-run must not wipe them, so writes are per key.
+PLAN_KEYS = frozenset({"v", "hidden", "pos", "spos", "slug", "tail", "sector", "society", "society_slug", "indexable", "reasons",
+                       "canonical_slug", "posting_ids", "project_record", "price_ctx", "similar", "in_sitemap", "f"})
+
+
+def plan_update(stored: dict | None, site: dict) -> dict | None:
+    """The per-key Mongo update that turns the stored `site` into the plan, or None when the plan keys already match.
+    Only plan-owned keys are set or unset; any other key under `site` is left alone."""
+    stored = stored or {}
+    sets = {f"site.{k}": v for k, v in site.items() if stored.get(k, _MISSING) != v}
+    unsets = {f"site.{k}": "" for k in PLAN_KEYS if k in stored and k not in site}
+    if not sets and not unsets:
+        return None
+    upd: dict = {}
+    if sets:
+        upd["$set"] = sets
+    if unsets:
+        upd["$unset"] = unsets
+    return upd
+
+
+_MISSING = object()
 
 
 def segment_rows(db, category: str, settings: Settings, limit: int | None = None) -> list[tuple[dict, dict]]:
@@ -81,14 +104,15 @@ def run(db, *, raw_db=None, apply: bool = False, now: datetime | None = None, ca
                 dist["duplicates"] += 1 if site["canonical_slug"] else 0
                 for r in site["reasons"]:
                     dist[f"reason:{r}"] += 1
-            if doc.get("site") != site:
-                changed.append((doc["_id"], site))
+            upd = plan_update(doc.get("site"), site)
+            if upd is not None:
+                changed.append((doc["_id"], upd))
         if apply and changed:
             from pymongo import UpdateOne
 
             for i in range(0, len(changed), BATCH):
                 raw_db["properties"].bulk_write(
-                    [UpdateOne({"_id": did}, {"$set": {"site": s}}) for did, s in changed[i : i + BATCH]], ordered=False
+                    [UpdateOne({"_id": did}, upd) for did, upd in changed[i : i + BATCH]], ordered=False
                 )
         summary[cat] = {"served": len(pairs), "planned": len(plan), "to_update": len(changed), "distribution": dict(sorted(dist.items()))}
     return summary

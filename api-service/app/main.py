@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import errors
 from app.catalog import Catalog
 from app.sitecatalog import KEY_RE, MAX_IDS, SiteCatalog
+from app.siteplan import filterkeys as FK
 from app.config import Settings
 from app.db import Gateway, get_client
 from app.errors import ApiError
@@ -199,6 +201,28 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         only_params(request, "page", "limit")
         page, limit = site_paging(request, 24, 100)
         rows, total = await site().site_page(category, page, limit)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "site"])
+
+    @app.get("/v1/properties/{category}/site-filter")
+    async def property_site_filter(category: str, request: Request) -> Response:
+        """The site's filtered listing view (what /api/listings and the filtered hubs show): the same filters, the same
+        sorted order, one page. Query keys are allow-listed; the canonical form (lower-case q, defaults dropped, keys
+        sorted) is enforced with a 308 so the CDN keeps one entry per distinct query."""
+        check_category(category)
+        only_params(request, *FK.FILTER_PARAMS, "page", "limit")
+        raw = dict(request.query_params)
+        params = FK.normalise(raw)
+        problem = FK.valid(params)
+        if problem:
+            raise ApiError(400, "INVALID_PARAMETER", problem)
+        page, limit = site_paging(request, 24, 100)
+        canon = {**params, **({"page": str(page)} if page > 1 else {}), **({"limit": str(limit)} if limit != 24 else {})}
+        wanted = "&".join(f"{k}={quote(v, safe='')}" for k, v in sorted(canon.items()))
+        have = "&".join(f"{k}={quote(v, safe='')}" for k, v in sorted(raw.items()))
+        if wanted != have:
+            return RedirectResponse(f"{request.url.path}?{wanted}" if wanted else request.url.path, status_code=308,
+                                    headers={"Cache-Control": "public, s-maxage=86400"})
+        rows, total = await site().filtered(category, params, page, limit)
         return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "site"])
 
     @app.get("/v1/properties/{category}/slice")

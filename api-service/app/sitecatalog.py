@@ -26,6 +26,7 @@ from app.config import Settings
 from app.db import PROPERTIES, Gateway
 from app.errors import ApiError
 from app.params import listing_types_for
+from app.siteplan import filterkeys as FK
 
 AGGREGATES = "site_aggregates"
 SITE_PROJECTS = "site_projects"
@@ -130,6 +131,19 @@ class SiteCatalog:
         key = "site.spos" if order == "spos" else "site.pos"
         docs, total = await _both(
             self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[(key, 1)], skip=(page - 1) * limit, limit=limit),
+            self.gw.count(PROPERTIES, flt),
+        )
+        return self._entries(docs, PAGE_SITE_KEYS), total
+
+    async def filtered(self, category: str, params: dict[str, str], page: int, limit: int) -> tuple[list[dict[str, Any]], int]:
+        """Rows of the site's sorted segment that filterProperties(sorted, params, category) keeps, in sorted order
+        (`site.spos`), one page. `params` is FK.normalise() output, already validated (FK.valid)."""
+        cond = FK.mongo_filter(_cat_name(category), params)
+        if cond is None:
+            return [], 0
+        flt = {**self._base(category), "site.spos": {"$gte": 0}, **cond}
+        docs, total = await _both(
+            self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.spos", 1)], skip=(page - 1) * limit, limit=limit),
             self.gw.count(PROPERTIES, flt),
         )
         return self._entries(docs, PAGE_SITE_KEYS), total

@@ -42,6 +42,14 @@ INDEXES: list[tuple[str, str, list[tuple[str, int]], str]] = [
     ("properties", "ix_api_site_locality_spos", PREFIX + [("site.locality", 1), ("site.spos", 1)], "locality hub slice, sorted order"),
     ("properties", "ix_api_site_socslug_spos", PREFIX + [("site.society_slug", 1), ("site.spos", 1)], "project page: listings filed under a project (slugified project name), sorted order"),
     ("properties", "ix_api_site_sitemap", PREFIX + [("site.in_sitemap", 1), ("site.pos", 1)], "sitemap unit ids"),
+    # --- filtered listing view (site.f, scripts/backfill_site_plan.py): one filter narrows by index, the rest is checked on the keys
+    ("properties", "ix_api_site_f_type", PREFIX + [("site.f.t", 1), ("site.spos", 1)], "filtered list: property type, sorted order"),
+    ("properties", "ix_api_site_f_beds", PREFIX + [("site.f.b", 1), ("site.spos", 1)], "filtered list: bedrooms (exact, N+), sorted order"),
+    ("properties", "ix_api_site_f_status", PREFIX + [("site.f.s", 1), ("site.spos", 1)], "filtered list: possession, sorted order"),
+    ("properties", "ix_api_site_f_ltype", PREFIX + [("site.f.l", 1), ("site.spos", 1)], "filtered list: sale type, sorted order"),
+    ("properties", "ix_api_site_f_val", PREFIX + [("site.spos", 1), ("site.f.v", 1)], "filtered list: budget band, checked on the index keys in sorted order"),
+    ("properties", "ix_api_site_f_furn", PREFIX + [("site.f.u", 1), ("site.spos", 1)], "filtered list: furnishing, sorted order"),
+    ("properties", "ix_api_site_f_text", PREFIX + [("site.spos", 1), ("site.f.qt", 1), ("site.f.ql", 1), ("site.f.g", 1)], "filtered list: free text q and golf, checked on the index keys without fetching documents"),
     # --- stored project catalogue (scripts/backfill_site_catalogue.py): single lookups and ordered pages ---
     ("site_projects", "ix_site_projects_ord", [("city", 1), ("ord", 1)], "catalogue pages in catalogue order"),
     ("site_projects", "ix_site_projects_slug", [("city", 1), ("slug", 1)], "matchProject prefix lookups"),

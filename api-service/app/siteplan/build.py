@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from ..rank import group_index
+from .filterkeys import filter_keys
 from .location import listing_sector_token
 from .plan import build_index_plan
 from .pricectx import price_contexts
@@ -22,6 +23,7 @@ from .sanitize import is_project_record, sanitize_listing
 from .similar import similar_ids
 from .slug import extract_project_name, id_tail, slug_for_property, slugify
 from .textutil import text_key
+from .unitfacts import unit_facts
 
 SITE_PLAN_VERSION = 1
 HIDDEN_LISTING_IDS = frozenset({"squareyards:10581254"})  # lib/listings/segmentCache.ts
@@ -79,6 +81,10 @@ def build_site_plan(rows: Sequence[dict[str, Any]], category: str, now: datetime
             site["society_slug"] = soc_slug
         if d.get("postingIds"):
             site["posting_ids"] = d["postingIds"]
+        facts = facts_cache.get(id(p))
+        if facts is None:
+            facts = facts_cache[id(p)] = unit_facts(p)
+        site["f"] = filter_keys(p, facts.get("furnishing"))  # what filterProperties reads (site/filterkeys.py)
         site["project_record"] = is_project_record(p)
         site["price_ctx"] = ctx[i]
         site["similar"] = sim[i]

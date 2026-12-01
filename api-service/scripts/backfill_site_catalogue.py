@@ -15,6 +15,7 @@ Stored documents
   site_aggregates {_id "projects:<city>:sectors", data: [SectorSummary...], v, updated_at}
                   {_id "properties:<sale|rent>:other_area_units", data: [{id, slug, title}]}   (other-area.json)
                   {_id "properties:<sale|rent>:society_markets", data: [{slug, name, sale, rent, href}]}  (society-markets.json)
+                  {_id "developer:<slug>:rentals", data: getDeveloperRentals() output}   (developer-rentals.json; scoped developers only)
                   {_id "projects:<city>:meta", data: {count, aliases, generated_at}, v, updated_at}
 Same pattern as backfill_site_aggregates.py: dry-run default, `--apply` needs HOMZ_ALLOW_WRITES=1, only documents
 whose payload differs are written (idempotent), documents of the same city that are no longer in the catalogue are
@@ -73,6 +74,7 @@ def run(db, *, raw_db=None, data: dict, apply: bool = False, now: datetime | Non
         f"projects:{city}:sectors": data.get("sectors", []),
         **{f"properties:{side}:other_area_units": v for side, v in (data.get("other_area") or {}).items()},
         **{f"properties:{side}:society_markets": v for side, v in (data.get("society_markets") or {}).items()},
+        **{f"developer:{slug}:rentals": v for slug, v in (data.get("developer_rentals") or {}).items()},
         f"projects:{city}:meta": {"count": len(data["projects"]), "aliases": len(data.get("aliases", []))},
     }
     agg_docs = [{"_id": k, "data": v, "v": VERSION, "updated_at": now} for k, v in aggs.items()]
@@ -111,6 +113,9 @@ def main() -> int:
         f = Path(args.src) / name
         if f.is_file():
             data[key] = {k: v for k, v in json.loads(f.read_text(encoding="utf8")).items() if k in ("sale", "rent")}
+    f = Path(args.src) / "developer-rentals.json"
+    if f.is_file():
+        data["developer_rentals"] = json.loads(f.read_text(encoding="utf8")).get("rentals", {})
     if not data.get("projects"):
         print("!! catalogue.json has no projects: refusing (an empty build must not wipe the stored catalogue)")
         return 1
