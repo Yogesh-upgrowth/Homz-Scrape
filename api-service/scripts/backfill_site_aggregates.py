@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from _common import connect_readonly, raw_client, resolve_uri  # noqa: E402
 
 from app import mapping  # noqa: E402
+from app.main import _json_default  # noqa: E402
 from app.catalog import property_filter  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.localenv import mask_uri  # noqa: E402
@@ -51,7 +52,8 @@ def segment_rows(docs: list[dict]) -> list[dict]:
     """Feed rows of one category in FEED order: snapshotted rows by feed_pos, then later rows by _id
     (the order /export serves and the site reads today)."""
     docs = sorted(docs, key=lambda d: (d.get("feed_pos") is None, d.get("feed_pos") or 0, d["_id"]))
-    return [r for d in docs if (r := mapping.property_row(d))]
+    # the site reads rows as JSON (Decimal -> number), exactly like the API response
+    return [json.loads(json.dumps(r, default=_json_default)) for d in docs if (r := mapping.property_row(d))]
 
 
 def build_for_category(rows: list[dict], category: str, now: datetime) -> dict:
@@ -87,7 +89,41 @@ def build_for_category(rows: list[dict], category: str, now: datetime) -> dict:
         society_of=SL.extract_project_name,
         floor_number_of=floor_number_of,
     )
-    return A.build_aggregates(sanitized, plan, category, deps)
+    out = A.build_aggregates(sanitized, plan, category, deps)
+    if category == "Sale":
+        out["sector_psf"] = sector_psf(sanitized)
+    return out
+
+
+PSF_TYPES = ("apartment", "builder_floor", "penthouse")
+
+
+def sector_psf(sanitized: list[dict]) -> dict:
+    """{sector token: {n, median}}: count and median of the rounded sale price per sq ft over the sector's page
+    segment rows (hidden dropped), as lib/listings/projectMarket.ts computes it from `sectorSale`
+    (psfOf, median incl. Math.round on an even count). Replaces the sector's rows in getProjectMarket."""
+    from app.siteplan.aggregates import HIDDEN_LISTING_IDS
+    from app.siteplan.location import listing_sector_token
+    from app.siteplan.textutil import js_round
+
+    def positive(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf") and v > 0 else None
+
+    by_sector: dict[str, list[int]] = {}
+    for p in sanitized:
+        if (p.get("id") or "") in HIDDEN_LISTING_IDS:
+            continue
+        token = listing_sector_token(p)
+        price, area = positive(p.get("priceValue")), positive(p.get("areaValue"))
+        if token is None or not (price and area and str(p.get("propertyType")) in PSF_TYPES):
+            continue
+        by_sector.setdefault(token, []).append(js_round(price / area))
+    out = {}
+    for token, vals in by_sector.items():
+        vals.sort()
+        mid = len(vals) // 2
+        out[token] = {"n": len(vals), "median": vals[mid] if len(vals) % 2 else js_round((vals[mid - 1] + vals[mid]) / 2)}
+    return out
 
 
 def _plain(v):

@@ -232,7 +232,7 @@ def test_script_is_dry_by_default_idempotent_and_writes_only_site_aggregates(sam
     now = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
     dry = BSA.run(ro, now=now)
-    assert dry["sale"]["rows"] > 0 and dry["sale"]["to_write"] == dry["sale"]["docs"] == 8
+    assert dry["sale"]["rows"] > 0 and dry["sale"]["to_write"] == dry["sale"]["docs"] == 9
     assert "site_aggregates" not in raw.list_collection_names()  # nothing written
 
     BSA.run(ro, raw_db=_DB(raw, _Shim), apply=True, now=now)
