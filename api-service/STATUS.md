@@ -12,7 +12,7 @@ Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, 
 ## Test results (measured)
 | Run | Result |
 |---|---|
-| `pytest` offline (mongomock + committed feed sample) | 134 passed, 8 skipped (the opt-in live ones) |
+| `pytest` offline (mongomock + committed feed sample) | 137 passed, 8 skipped (the opt-in live ones); with `RUN_LOCAL_MONGO=1` 145 passed, 0 skipped |
 | `RUN_LOCAL_MONGO=1` (local mongod, real Decimal128, AsyncMongoClient, native `$median`) | all passed, 0 skipped |
 | `RUN_ATLAS_TESTS=1` | **skipped: Atlas rejects the credentials (`bad auth`)**. Not run against Atlas at all. |
 | `check_feed_roundtrip.py` (every feed row -> doc -> API mapping) | Sale 25,116 / Rent 15,121 / Commercial 572 / Pg 1 / Residential projects 1,531 / Commercial projects 577: **100.00% identical** |
@@ -50,7 +50,7 @@ Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, 
 
 ## Added for the HomzRealtor phase (2026-12-01)
 - `GET /v1/properties/{category}/export` and `/v1/projects/{kind}/export` (page, limit <= 200): the full feed row (detail shape) in FEED order (rows with a `feed_pos` snapshot by position, rows added later after them by `_id`; new index `ix_api_feedpos`, 13 indexes in all), so the site can rebuild a segment. A first version returned `display_rank` order and a real site build showed 185 of 1,790 prerendered pages differ because some pages take the first N rows of the raw segment: raw order matters. Verified on the local mongod (backfill with `--feed-snapshot`, 12 indexes): every row of Sale 25,116 / Rent 15,121 / Commercial 572 / Residential projects 1,531 / Commercial projects 577 is **identical** to the feed row; order equals the feed order exactly (checked row by row). Not smaller than the feed: Sale 93.6 MB raw over 126 pages of ~0.9 MB (feed 93.3 MB raw, 12.2 MB gzip). Deep pages walk the rank index (page 126 examines ~25k index keys, measured 0.12 s locally); cached 1 day at the CDN, but a cold Sale load is ~1.6M index keys on Atlas: unmeasured there, see the site repo's STATUS.
-- `RUN_LOCAL_MONGO=1` live tests: 8 passed after the snapshot change.
+- `GET /v1/freshness`: newest `scraped_at` per category/kind, replaces the feed manifest `generatedAt` the site read for sitemap `<lastmod>`.
 
 ## Known gaps / not done
 - Never connected to Atlas: stored `sector`/`locality` string formats, real document sizes, real index list, Atlas explain and timings are unverified. All Atlas-dependent checks are written and skip cleanly.
