@@ -185,26 +185,31 @@ class Catalog:
         return await self._fallback_projects(kind, q, skip)
 
     # ------------------------------------------------------------------ export (full rows, paged)
-    async def export_properties(self, category: str, page: int, limit: int) -> tuple[list[dict], int]:
-        """Full feed rows (the detail shape) in display_rank order: the site rebuilds a segment from these."""
-        if not await self._has_rank(PROPERTIES, {}):
+    async def _export(self, coll: str, base: dict, projection: dict, to_row: Any, page: int, limit: int) -> tuple[list[dict], int]:
+        """Rows with a `feed_pos` snapshot first, by position (identical to data/feed/<segment>.json at
+        backfill time); rows scraped later follow, by _id. Both parts use the ix_api_*feedpos index."""
+        if not await self._has_rank(coll, {}):
             raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
-        flt = property_filter(category, ListQuery(), self.s)
-        docs, total = await _both(
-            self.gw.find(PROPERTIES, flt, mapping.PROPERTY_PROJECTION, sort=RANK_SORT, skip=(page - 1) * limit, limit=limit),
-            self.gw.count(PROPERTIES, flt),
-        )
-        return [r for d in docs if (r := mapping.property_row(d))], total
+        snap, rest = {**base, "feed_pos": {"$gte": 0}}, {**base, "feed_pos": None}
+        order = [("feed_pos", 1), ("_id", 1)]
+        n_snap, n_rest = await _both(self.gw.count(coll, snap), self.gw.count(coll, rest))
+        skip = (page - 1) * limit
+        docs: list[dict] = []
+        if skip < n_snap:
+            docs = await self.gw.find(coll, snap, projection, sort=order, skip=skip, limit=limit)
+        if len(docs) < limit and n_rest:
+            docs += await self.gw.find(coll, rest, projection, sort=order, skip=max(0, skip - n_snap), limit=limit - len(docs))
+        return [r for d in docs if (r := to_row(d))], n_snap + n_rest
+
+    async def export_properties(self, category: str, page: int, limit: int) -> tuple[list[dict], int]:
+        """Full feed rows (the detail shape) in FEED order, so the site can rebuild the segment it reads today.
+        Order matters to the site: some pages take "the first N matching rows" of the raw segment."""
+        base = property_filter(category, ListQuery(), self.s)
+        return await self._export(PROPERTIES, base, mapping.PROPERTY_PROJECTION, mapping.property_row, page, limit)
 
     async def export_projects(self, kind: str, page: int, limit: int) -> tuple[list[dict], int]:
-        if not await self._has_rank(PROJECTS, {}):
-            raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
-        flt = project_filter(kind, ListQuery(), self.s)
-        docs, total = await _both(
-            self.gw.find(PROJECTS, flt, mapping.PROJECT_PROJECTION, sort=RANK_SORT, skip=(page - 1) * limit, limit=limit),
-            self.gw.count(PROJECTS, flt),
-        )
-        return [r for d in docs if (r := mapping.project_row(d))], total
+        base = project_filter(kind, ListQuery(), self.s)
+        return await self._export(PROJECTS, base, mapping.PROJECT_PROJECTION, mapping.project_row, page, limit)
 
     # ---- computed fallback (tests / pre-backfill only; bounded, flagged via header) ----
     async def _fallback_properties_full(self, category: str, q: ListQuery) -> tuple[list[dict], int, str]:

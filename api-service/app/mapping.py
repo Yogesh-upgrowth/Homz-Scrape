@@ -224,5 +224,12 @@ def compute_project_rank(doc: dict[str, Any]) -> tuple[int, str | None]:
     return rank_for_project_row(row, _first_seen(decoded)), kind
 
 
+def project_feed_url(doc: dict[str, Any]) -> str | None:
+    """The `projectUrl` of the project's feed row: the key that identifies a project row in data/feed
+    (legacy project rows carry no id), used for the feed-position snapshot."""
+    row = project_row(doc, require_publishable=False)
+    return row.get("projectUrl") if row else None
+
+
 def _first_seen(doc: dict[str, Any]) -> Any:
     return doc.get("first_seen_at") or doc.get("created_at") or doc.get("scraped_at")

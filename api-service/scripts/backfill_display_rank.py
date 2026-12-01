@@ -57,6 +57,21 @@ def load_feed_snapshot(feed_dir: Path, cities=("ggn",)) -> dict[str, int]:
     return snap
 
 
+def load_project_snapshot(feed_dir: Path, cities=("ggn",)) -> dict[str, int]:
+    """{projectUrl: position in its segment file}; project feed rows have no id, projectUrl identifies them."""
+    snap: dict[str, int] = {}
+    for city in cities:
+        for suffix in ("ResidentialProjects", "CommercialProjects"):
+            path = Path(feed_dir) / f"{city}{suffix}.json"
+            if not path.exists():
+                continue
+            for pos, row in enumerate(json.loads(path.read_text(encoding="utf8")).get("results", [])):
+                url = row.get("projectUrl")
+                if url and url not in snap:
+                    snap[url] = pos
+    return snap
+
+
 def compute_updates(collection: str, docs, snapshot: dict[str, int] | None = None) -> tuple[list[tuple[str, dict]], Counter]:
     """[(id, {$set fields})] for docs whose stored values differ, plus a distribution counter."""
     updates, dist = [], Counter()
@@ -74,6 +89,11 @@ def compute_updates(collection: str, docs, snapshot: dict[str, int] | None = Non
         else:
             rank, kind = mapping.compute_project_rank(d)
             fields = {"display_rank": rank, **({"feed_kind": kind} if kind else {})}
+            if snapshot and d.get("feed_pos") is None:
+                url = mapping.project_feed_url(d)
+                if url in snapshot:  # export order only; project rank is unchanged
+                    fields["feed_pos"] = snapshot[url]
+                    dist["snapshotted"] += 1
             dist["unserved" if rank == 0 else f"{kind}/{'img' if rank >= 2 * GROUP_SPAN else 'noimg'}"] += 1
         if any(d.get(k) != v for k, v in fields.items()):
             updates.append((d["_id"], fields))
@@ -89,7 +109,7 @@ def scan_filter(since_hours: float | None) -> dict:
 
 def run(db, *, raw_db=None, apply: bool = False, since_hours: float | None = None,
         limit: int | None = None, collections=("properties", "projects"),
-        snapshot: dict[str, int] | None = None) -> dict:
+        snapshot: dict[str, dict[str, int]] | None = None) -> dict:
     """`db` is read-only; `raw_db` (a raw pymongo database) is only used when apply=True."""
     summary = {}
     for coll in collections:
@@ -105,7 +125,7 @@ def run(db, *, raw_db=None, apply: bool = False, since_hours: float | None = Non
             nonlocal changed
             if not batch:
                 return
-            ups, d = compute_updates(coll, batch, snapshot if coll == "properties" else None)
+            ups, d = compute_updates(coll, batch, snapshot.get(coll) if snapshot else None)
             dist.update(d)
             changed += len(ups)
             if apply and ups:
@@ -148,9 +168,12 @@ def main() -> int:
         return 1
     snapshot = None
     if args.feed_snapshot:
-        snapshot = load_feed_snapshot(Path(args.feed_snapshot))
-        print(f"  feed snapshot: {len(snapshot)} listing positions from {args.feed_snapshot}")
-        if not snapshot:
+        snapshot = {
+            "properties": load_feed_snapshot(Path(args.feed_snapshot)),
+            "projects": load_project_snapshot(Path(args.feed_snapshot)),
+        }
+        print(f"  feed snapshot: {len(snapshot['properties'])} listing + {len(snapshot['projects'])} project positions from {args.feed_snapshot}")
+        if not snapshot["properties"]:
             print("!! feed snapshot is empty (no data/feed/ggn*Properties.json found)")
             return 1
     raw_db = raw_client(uri)[dbname] if apply else None

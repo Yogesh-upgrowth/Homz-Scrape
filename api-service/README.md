@@ -68,8 +68,8 @@ python scripts/benchmark.py        # rewrites BENCHMARKS.md
 /v1/properties/{category}?city&locality&sector&type&bedrooms&minPrice&maxPrice&sort&page&limit
 /v1/projects/{kind}?city&sector&status&sort&page&limit
 /v1/properties/{category}/facets?city
-/v1/properties/{category}/export?page&limit<=200   full feed rows in display_rank order (the site's segment-shaped consumers; Homzrealtor phase)
-/v1/projects/{kind}/export?page&limit<=200            same for projects (rows carry `id`)
+/v1/properties/{category}/export?page&limit<=200   full feed rows in FEED order (feed_pos snapshot first, then new rows by _id); the site's segment-shaped consumers
+/v1/projects/{kind}/export?page&limit<=200            same for projects (rows carry `id`; rank order = feed order)
 /v1/stats/sectors?category&city
 /v1/sitemap/{sale|rent|commercial|pg|project-residential|project-commercial}?page
 /v1/health[?deep=1]

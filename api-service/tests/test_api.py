@@ -300,22 +300,37 @@ def test_aggregate_endpoints_reject_unknown_params(client):
     assert client.get("/v1/stats/sectors?category=rent&city=gurgaon").status_code == 200
 
 
-def test_export_properties_full_rows_in_rank_order_and_paged(client, sample):
-    import app.rank as R
-
+def _walk_export(client, path, limit):
     got, page = [], 1
     while True:
-        body = client.get(f"/v1/properties/sale/export?page={page}&limit=40").json()
+        body = client.get(f"{path}?page={page}&limit={limit}").json()
         assert body["success"]
         got += body["data"]
         if not body["pagination"]["hasNextPage"]:
-            break
+            return got, body["pagination"]["total"]
         page += 1
-    assert body["pagination"]["total"] == len(sample["sale"]) == len(got)
+
+
+def test_export_without_snapshot_is_complete_verbatim_and_stable(client, sample):
+    got, total = _walk_export(client, "/v1/properties/sale/export", 40)
+    assert total == len(sample["sale"]) == len(got)
     by_id = {r["id"]: r for r in sample["sale"]}
     assert all(row == by_id[row["id"]] for row in got)  # the feed row verbatim, all fields
-    keys = [R.site_order_key(row) for row in got]
-    assert keys == sorted(keys)
+    assert [r["id"] for r in got] == sorted(r["id"] for r in got)  # no snapshot: stable _id order
+
+
+def test_export_follows_the_feed_position_snapshot_then_new_rows(make_client, sample):
+    client, adb, raw, app = make_client()
+    rows = sample["sale"]
+    docs = {d["_id"]: d for d in raw["properties"].find()}
+    snap_ids = [r["id"] for r in rows][: len(rows) - 5]
+    for pos, rid in enumerate(reversed(snap_ids)):  # a feed order unlike any other order
+        raw["properties"].update_one({"_id": rid}, {"$set": {"feed_pos": pos}})
+    got, total = _walk_export(client, "/v1/properties/sale/export", 7)  # pages straddle the boundary
+    assert total == len(rows) and len({r["id"] for r in got}) == len(rows)
+    assert [r["id"] for r in got[: len(snap_ids)]] == list(reversed(snap_ids))  # snapshot rows by position
+    assert [r["id"] for r in got[len(snap_ids):]] == sorted(r["id"] for r in got[len(snap_ids):])  # new rows after, by _id
+    assert docs  # (sanity: fixture populated)
 
 
 def test_export_projects_and_validation(client, sample):

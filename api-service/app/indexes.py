@@ -28,10 +28,12 @@ INDEXES: list[tuple[str, str, list[tuple[str, int]], str]] = [
     ("properties", "ix_api_sector_rank", PREFIX + [("sector", 1), ("display_rank", -1), ("_id", 1)], "sector filter; sector stats"),
     ("properties", "ix_api_price", PREFIX + [("price", 1), ("_id", 1)], "price filter/sort (sale, commercial, pg)"),
     ("properties", "ix_api_rent", PREFIX + [("rent_monthly", 1), ("_id", 1)], "rent filter/sort"),
+    ("properties", "ix_api_feedpos", PREFIX + [("feed_pos", 1), ("_id", 1)], "/export order = feed position snapshot (rows without one follow, by _id)"),
     ("properties", "ix_api_newest", PREFIX + [("scraped_at", -1), ("_id", 1)], "sort=newest"),
     ("projects", "ix_api_scraped", [("scraped_at", -1)], "fixes the failing export sort (error 292)"),
     ("projects", "ix_api_prj_rank", PROJECT_PREFIX + [("display_rank", -1), ("_id", 1)], "default list order, sitemap"),
     ("projects", "ix_api_prj_status", PROJECT_PREFIX + [("status", 1), ("display_rank", -1), ("_id", 1)], "status filter"),
     ("projects", "ix_api_prj_sector", PROJECT_PREFIX + [("sector", 1), ("display_rank", -1), ("_id", 1)], "sector filter"),
+    ("projects", "ix_api_prj_feedpos", PROJECT_PREFIX + [("feed_pos", 1), ("_id", 1)], "/export order = feed position snapshot"),
     ("projects", "ix_api_prj_newest", PROJECT_PREFIX + [("scraped_at", -1), ("_id", 1)], "sort=newest"),
 ]

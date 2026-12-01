@@ -162,14 +162,14 @@ def test_backfill_feed_snapshot_is_stored_once_and_used_for_order(sample, tmp_pa
     raw = mongomock.MongoClient()["homz"]
     raw["properties"].insert_many([FX.property_doc(r, with_rank=False) for r in rows])
     ro = ReadOnlyDatabase(_DB(raw))
-    dry = BF.run(ro, collections=("properties",), snapshot=snap)
+    dry = BF.run(ro, collections=("properties",), snapshot={"properties": snap})
     assert dry["properties"]["to_update"] == 30 and raw["properties"].count_documents({"feed_pos": {"$exists": True}}) == 0
-    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=snap)
+    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot={"properties": snap})
     docs = {d["_id"]: d for d in raw["properties"].find()}
     assert {i: d["feed_pos"] for i, d in docs.items()} == snap
     # idempotent, and a later run with a different snapshot never replaces a stored feed_pos
     other = {i: 999 for i in snap}
-    again = BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=other)
+    again = BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot={"properties": other})
     assert again["properties"]["to_update"] == 0
     # within one rank group the stored order is the feed order
     by_group = {}
@@ -180,7 +180,24 @@ def test_backfill_feed_snapshot_is_stored_once_and_used_for_order(sample, tmp_pa
     late = FX.property_doc(rows[0], with_rank=False)
     late["_id"] = "magicbricks:late"
     raw["properties"].insert_one(late)
-    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=snap)
+    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot={"properties": snap})
     g = raw["properties"].find_one({"_id": rows[0]["id"]})["display_rank"] // 10**10
     in_group = sorted((d for d in raw["properties"].find() if d["display_rank"] // 10**10 == g), key=lambda d: (-d["display_rank"], d["_id"]))
     assert in_group[-1]["_id"] == "magicbricks:late" and "feed_pos" not in in_group[-1]
+
+
+def test_backfill_project_snapshot_is_keyed_by_project_url(sample, tmp_path):
+    import json as _json
+
+    rows = sample["residential"][:15]
+    (tmp_path / "ggnResidentialProjects.json").write_text(_json.dumps({"results": list(reversed(rows))}), encoding="utf8")
+    snap = BF.load_project_snapshot(tmp_path)
+    assert snap == {r["projectUrl"]: i for i, r in enumerate(reversed(rows))}
+    raw = mongomock.MongoClient()["homz"]
+    docs = [FX.project_doc(r, "residential", with_rank=False) for r in rows]
+    raw["projects"].insert_many(copy.deepcopy(docs))
+    BF.run(ReadOnlyDatabase(_DB(raw)), raw_db=_RawDB(raw), apply=True, collections=("projects",), snapshot={"projects": snap})
+    got = {d["_id"]: d["feed_pos"] for d in raw["projects"].find()}
+    assert got == {FX.project_id_from_row(r): snap[r["projectUrl"]] for r in rows}
+    ranks = {d["_id"]: d["display_rank"] for d in raw["projects"].find()}
+    assert all(v > 0 for v in ranks.values())  # project rank itself is unchanged by the snapshot
