@@ -184,6 +184,26 @@ class Catalog:
             raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
         return await self._fallback_projects(kind, q, skip)
 
+    # ------------------------------------------------------------------ freshness
+    async def freshness(self) -> dict[str, dict[str, str | None]]:
+        """Newest scraped_at among the served rows of each category/kind: the site's sitemap <lastmod>
+        (it used to read the feed manifest's generatedAt). One indexed find(limit 1) per segment."""
+        out: dict[str, dict[str, str | None]] = {"properties": {}, "projects": {}}
+
+        async def newest(coll: str, flt: dict, sort: list) -> str | None:
+            docs = await self.gw.find(coll, flt, {"scraped_at": 1}, sort=sort, limit=1)
+            d = mapping.decode_bson(docs[0]) if docs else {}
+            ts = d.get("scraped_at")
+            return ts.isoformat() if isinstance(ts, datetime) else None
+
+        from app.params import CATEGORY_SLUGS, KIND_SLUGS
+
+        for cat in CATEGORY_SLUGS:
+            out["properties"][cat] = await newest(PROPERTIES, property_filter(cat, ListQuery(), self.s), [("scraped_at", -1), ("_id", 1)])
+        for kind in KIND_SLUGS:
+            out["projects"][kind] = await newest(PROJECTS, project_filter(kind, ListQuery(), self.s), [("scraped_at", -1), ("_id", 1)])
+        return out
+
     # ------------------------------------------------------------------ export (full rows, paged)
     async def _export(self, coll: str, base: dict, projection: dict, to_row: Any, page: int, limit: int) -> tuple[list[dict], int]:
         """Rows with a `feed_pos` snapshot first, by position (identical to data/feed/<segment>.json at

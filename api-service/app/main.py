@@ -217,6 +217,11 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         data = await catalog().sector_stats(category, q.city)
         return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
 
+    @app.get("/v1/freshness")
+    async def freshness(request: Request) -> JSONResponse:
+        only_params(request)
+        return cached(errors.ok(await catalog().freshness()), ["homz-api", "aggregates"])
+
     @app.get("/v1/sitemap/{kind}")
     async def sitemap(kind: str, request: Request, page: int = 1) -> JSONResponse:
         only_params(request, "page")

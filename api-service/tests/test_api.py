@@ -341,3 +341,12 @@ def test_export_projects_and_validation(client, sample):
     assert client.get("/v1/properties/sale/export?bogus=1").status_code == 400
     r = client.get("/v1/properties/rent/export?limit=5")
     assert r.headers["vercel-cache-tag"] == "homz-api,properties:rent,export"
+
+
+def test_freshness_reports_newest_scraped_at_per_segment(client, sample):
+    body = client.get("/v1/freshness").json()
+    assert body["success"]
+    data = body["data"]
+    assert set(data["properties"]) == {"sale", "rent", "commercial", "pg"} and set(data["projects"]) == {"residential", "commercial"}
+    assert data["properties"]["sale"] and data["projects"]["residential"]  # ISO strings
+    assert client.get("/v1/freshness?x=1").status_code == 400
