@@ -10,6 +10,12 @@ Spec: `HOMZ-API-ARCHITECTURE-PROPOSAL.md` (section numbers below refer to it). S
 
 **Local only.** Nothing here has been deployed, pushed, or written to Atlas.
 
+**Every page of the site uses this API** (HomzRealtor -> homz-api (CDN cached) -> Mongo on a miss -> CDN stores; purge after each
+scrape). What the site used to compute from a whole segment at request time (index plan, slugs, sorted position, price context,
+aggregates, the project catalogue, filter keys) is precomputed in the post-scrape steps below and stored in Mongo, so a page needs
+one record, one page of rows or one small aggregate. Exact parity with the site's TypeScript is the gate for every precomputed value
+(section "Parity gates").
+
 ## Run
 
 ```bash
@@ -28,6 +34,16 @@ RUN_ATLAS_TESTS=1 .venv/Scripts/python -m pytest -q -s tests/test_live_backends.
 python scripts/check_feed_roundtrip.py                  # every exported feed row through the mapping (100% expected)
 python scripts/check_rank_parity.py                     # display_rank vs the site's real TS sorts, via node
 python scripts/sync_vendor.py --check                   # vendored exporter == src/homz
+```
+
+Parity gates (need node and the site repo next to this one; they read `data/feed`, never Atlas):
+
+```bash
+python scripts/check_plan_parity.py                      # index plan, slugs, price context, similar units vs the site's TS
+python scripts/check_aggregate_parity.py --ported        # facets, meta, counts, location hubs, city cuts, city market, sitemap, sector psf: 4 segments
+python scripts/check_comparison_parity.py                # unit comparison block
+python scripts/check_filter_parity.py --uri mongodb://127.0.0.1:27099 --database homz_site   # 256 filter sets vs the real filterProperties, ids and order
+# site repo: scripts/check-homz-api-parity-{catalogue,location-hubs,filtered}.mjs and check-homz-api-no-segment-reads.mjs
 ```
 
 Local mongod for explain/benchmarks (loads synthetic docs rebuilt from `data/feed`, refuses non-local URIs):
@@ -74,6 +90,21 @@ python scripts/benchmark.py        # rewrites BENCHMARKS.md
 /v1/freshness                          newest scraped_at per category/kind (the site's sitemap <lastmod>; replaces the feed manifest generatedAt)
 /v1/sitemap/{sale|rent|commercial|pg|project-residential|project-commercial}?page
 /v1/health[?deep=1]
+
+# the site plan (stored, precomputed: see "Post-scrape steps")
+/v1/properties/{category}/by-slug/{slug}      the record a unit URL resolves to (first in segment order), with its `site` decisions
+/v1/properties/{category}/by-ids?ids=a,b      up to 30 ids, segment order
+/v1/properties/{category}/by-tail/{tail}      moved-slug redirect: ids sharing an 8-character id tail
+/v1/properties/{category}/site-page?page&limit<=100            one page of the site's SORTED segment (unfiltered pagination)
+/v1/properties/{category}/site-filter?q&type&bedrooms&budget&possession&saleType&golf&investmentGrade&sector&corridor&locality&furnishing&page&limit
+                                              the site's filtered view (filterProperties semantics) in sorted order; canonical query enforced (308), unknown key 400
+/v1/properties/{category}/slice?sector|society|society_slug|corridor|locality&order=pos|spos&page&limit<=200   bounded slices for hubs and project pages
+/v1/site/aggregates/{id}                      stored aggregate, e.g. properties:sale:city_market, properties:rent:location_hubs
+/v1/site/projects/{city}/by-slug/{slug}       project catalogue record + canonical slug (a collapsed duplicate resolves to its survivor)
+/v1/site/projects/{city}/match/{wanted}       matchProject(): exact slug, else the first catalogue-order project that starts with / is a prefix of `wanted`
+/v1/site/projects/{city}?sector&page&limit<=200   the catalogue (or one sector) in catalogue order
+/v1/sitemap/{category}/units?page             sitemap unit slugs (site.in_sitemap) with lastmod
+/v1/site/status                               operator gate: is the derived data complete? (never cached)
 ```
 
 Envelope: `{success,data}` / `{success,data,pagination{page,limit,total,hasNextPage}}` /
@@ -84,6 +115,24 @@ Detail rows are the exporter's feed row verbatim (camelCase, same keys and order
 Cards: properties `id,title,price,priceValue,rentMonthly,location,bedrooms,propertyType,areaValue,image,reraStatus`
 (`id`+`title` are the slug inputs of the site's `slugForProperty`); projects `id,projectTitle,price,location,BHKType,size,projectStatus,possession,image,reraStatus`.
 Sort: `rank` (default, `display_rank`), `price_asc`, `price_desc`, `newest`. Bedrooms: `3`, `4+`, `1rk`.
+
+### Post-scrape steps (all dry-run by default; `--apply` needs `HOMZ_ALLOW_WRITES=1`; never run against Atlas by tooling)
+
+| Order | Step | Writes | Parity gate |
+|---|---|---|---|
+| 1 | `ensure_indexes.py` | 35 indexes (26 properties, 6 projects, 3 site_projects) | `--explain`: no COLLSCAN, no in-memory SORT (local mongod) |
+| 2 | `backfill_display_rank.py [--feed-snapshot]` | `display_rank`, `feed_pos`, project `feed_kind` | `check_rank_parity.py` |
+| 3 | `backfill_site_plan.py` | `site.{pos,spos,slug,tail,sector,society,society_slug,indexable,reasons,canonical_slug,posting_ids,project_record,price_ctx,similar,in_sitemap,f}`; per-key writes (other steps' keys are never touched) | `check_plan_parity.py`, `check_filter_parity.py` |
+| 4 | `backfill_site_aggregates.py --with-location --with-comparison` | `site_aggregates` (facets, meta, sector/corridor/locality counts, location_hubs, city_cuts, city_market, sitemap, sector_psf), `site.corridor`, `site.locality`, `site.comparison` | `check_aggregate_parity.py --ported`, `check_comparison_parity.py` |
+| 5 | site repo `build-derived-aggregates.mjs` then `backfill_site_catalogue.py --from <dir>` | `site_projects` (catalogue, one document per project, JSON text), `site_aggregates` (`projects:ggn:sectors`, `properties:{sale,rent}:other_area_units`, `properties:{sale,rent}:society_markets`, `developer:<slug>:rentals`) | site repo `check-homz-api-parity-catalogue.mjs` (the builder runs the site's own code, so parity is by construction; the script proves the API serves it unchanged) |
+| 6 | `GET /v1/site/status` | nothing | must say `ready: true` |
+| 7 | `refresh_cache.py --derived` | Vercel CDN purge by tag | |
+
+Why step 5 is a node step: the catalogue is the result of `normalizeProject`, de-duplication, HARERA, owner overrides and overview
+cleaning, which live in the site repo and change with its content files. Running the site's own code makes parity exact by
+construction and avoids a second implementation that drifts; this repo only stores and serves the result.
+Clock-dependent decisions (freshness windows, registrations without a catalogue record, "fresh" rental counts) are as old as the
+last run: run steps 3-7 daily, not only after a scrape (`BUG-REVIEW.md` O1 in the site repo).
 
 ### Query normalisation
 
@@ -106,7 +155,8 @@ two entries for one answer. Callers should build canonical URLs directly (`app/p
 | 7 caching | `Cache-Control` + `Vercel-Cache-Tag` in `app/main.py`; `scripts/refresh_cache.py` purges tags; draft CI steps in `docs/refresh-workflow-draft.yml` |
 
 Cache tags per response: `homz-api`, `properties:<category>` or `projects:<kind>`, plus `property:<id>` /
-`project:<id>` on details and `aggregates` / `sitemap` on aggregates. Errors: 400/404 `s-maxage=60`, 5xx `no-store`.
+`project:<id>` on details and `aggregates` / `sitemap` on aggregates; site-plan responses add `site`, the stored catalogue adds
+`projects:site` and `project:<slug>`. `refresh_cache.py --derived` purges `site`, `projects:site`, `aggregates`, `sitemap`. Errors: 400/404 `s-maxage=60`, 5xx `no-store`.
 
 ## Vercel facts (checked against vercel.com/docs on 2026-12-01)
 
