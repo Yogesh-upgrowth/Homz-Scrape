@@ -148,3 +148,39 @@ def test_backfill_zero_for_duplicates_and_unpublishable(sample):
     assert raw["properties"].find_one({"_id": "x:dup"})["display_rank"] == 0
     assert raw["properties"].find_one({"_id": "x:bare"})["display_rank"] == 0
     assert raw["properties"].find_one({"_id": d["_id"]})["display_rank"] > 0
+
+
+def test_backfill_feed_snapshot_is_stored_once_and_used_for_order(sample, tmp_path):
+    import json as _json
+
+    rows = sample["sale"][:30]
+    feed = tmp_path / "ggnSaleProperties.json"
+    feed.write_text(_json.dumps({"results": list(reversed(rows))}), encoding="utf8")  # a feed order unlike first_seen order
+    snap = BF.load_feed_snapshot(tmp_path)
+    assert snap == {r["id"]: i for i, r in enumerate(reversed(rows))}
+
+    raw = mongomock.MongoClient()["homz"]
+    raw["properties"].insert_many([FX.property_doc(r, with_rank=False) for r in rows])
+    ro = ReadOnlyDatabase(_DB(raw))
+    dry = BF.run(ro, collections=("properties",), snapshot=snap)
+    assert dry["properties"]["to_update"] == 30 and raw["properties"].count_documents({"feed_pos": {"$exists": True}}) == 0
+    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=snap)
+    docs = {d["_id"]: d for d in raw["properties"].find()}
+    assert {i: d["feed_pos"] for i, d in docs.items()} == snap
+    # idempotent, and a later run with a different snapshot never replaces a stored feed_pos
+    other = {i: 999 for i in snap}
+    again = BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=other)
+    assert again["properties"]["to_update"] == 0
+    # within one rank group the stored order is the feed order
+    by_group = {}
+    for d in sorted(docs.values(), key=lambda d: (-d["display_rank"], d["_id"])):
+        by_group.setdefault(d["display_rank"] // 10**10, []).append(d["feed_pos"])
+    assert all(v == sorted(v) for v in by_group.values())
+    # a row scraped later (no snapshot) lands after the snapshotted rows of its group
+    late = FX.property_doc(rows[0], with_rank=False)
+    late["_id"] = "magicbricks:late"
+    raw["properties"].insert_one(late)
+    BF.run(ro, raw_db=_RawDB(raw), apply=True, collections=("properties",), snapshot=snap)
+    g = raw["properties"].find_one({"_id": rows[0]["id"]})["display_rank"] // 10**10
+    in_group = sorted((d for d in raw["properties"].find() if d["display_rank"] // 10**10 == g), key=lambda d: (-d["display_rank"], d["_id"]))
+    assert in_group[-1]["_id"] == "magicbricks:late" and "feed_pos" not in in_group[-1]

@@ -8,14 +8,23 @@ The ordering rule lives in app/rank.py and is parity-checked against the site's
 TypeScript (scripts/check_rank_parity.py). Writes are idempotent: only documents
 whose stored value differs are updated, via bulk $set of the two derived fields.
 Never touches any other field.
+
+In-group order (owner decision, option (b)): `--feed-snapshot [DIR]` reads the exporter's
+data/feed/<city><Category>.json files (default ../data/feed) and stores each listing's current feed
+position as `feed_pos`, so the first API pages equal today's site pages on cut-over. A `feed_pos`
+that is already stored is NEVER replaced, so re-running (or the post-scrape mode without the flag)
+only ranks new rows, which sort after the snapshotted ones, newest first (app/rank.py). Run the
+snapshot ONCE, against the feed that matches what the site is serving at cut-over.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
 from _common import connect_readonly, raw_client, resolve_uri  # noqa: E402
@@ -26,15 +35,41 @@ from app.rank import GROUP_SPAN  # noqa: E402
 from app.writeguard import add_apply_flag, require_apply_allowed  # noqa: E402
 
 BATCH = 500
+PROPERTY_SEGMENT_SUFFIXES = ("SaleProperties", "RentProperties", "CommercialProperties", "PgProperties")
+DEFAULT_FEED_DIR = Path(__file__).resolve().parents[2] / "data" / "feed"
 
 
-def compute_updates(collection: str, docs) -> tuple[list[tuple[str, dict]], Counter]:
+def load_feed_snapshot(feed_dir: Path, cities=("ggn",)) -> dict[str, int]:
+    """{listing id: position in its segment file}, i.e. the order the site sorts from today.
+
+    Same segment files and key (`results[i].id`) the exporter writes (`homz export feed`).
+    """
+    snap: dict[str, int] = {}
+    for city in cities:
+        for suffix in PROPERTY_SEGMENT_SUFFIXES:
+            path = Path(feed_dir) / f"{city}{suffix}.json"
+            if not path.exists():
+                continue
+            for pos, row in enumerate(json.loads(path.read_text(encoding="utf8")).get("results", [])):
+                rid = row.get("id")
+                if rid and rid not in snap:
+                    snap[rid] = pos
+    return snap
+
+
+def compute_updates(collection: str, docs, snapshot: dict[str, int] | None = None) -> tuple[list[tuple[str, dict]], Counter]:
     """[(id, {$set fields})] for docs whose stored values differ, plus a distribution counter."""
     updates, dist = [], Counter()
     for d in docs:
         if collection == "properties":
-            rank = mapping.compute_property_rank(d)
+            pos = d.get("feed_pos")
+            if pos is None and snapshot:
+                pos = snapshot.get(d["_id"])
+            rank = mapping.compute_property_rank(d, pos)
             fields = {"display_rank": rank}
+            if d.get("feed_pos") is None and pos is not None:
+                fields["feed_pos"] = pos
+                dist["snapshotted"] += 1
             dist["unserved" if rank == 0 else f"group{5 - rank // GROUP_SPAN}"] += 1
         else:
             rank, kind = mapping.compute_project_rank(d)
@@ -53,7 +88,8 @@ def scan_filter(since_hours: float | None) -> dict:
 
 
 def run(db, *, raw_db=None, apply: bool = False, since_hours: float | None = None,
-        limit: int | None = None, collections=("properties", "projects")) -> dict:
+        limit: int | None = None, collections=("properties", "projects"),
+        snapshot: dict[str, int] | None = None) -> dict:
     """`db` is read-only; `raw_db` (a raw pymongo database) is only used when apply=True."""
     summary = {}
     for coll in collections:
@@ -69,7 +105,7 @@ def run(db, *, raw_db=None, apply: bool = False, since_hours: float | None = Non
             nonlocal changed
             if not batch:
                 return
-            ups, d = compute_updates(coll, batch)
+            ups, d = compute_updates(coll, batch, snapshot if coll == "properties" else None)
             dist.update(d)
             changed += len(ups)
             if apply and ups:
@@ -95,6 +131,9 @@ def main() -> int:
     ap.add_argument("--since-hours", type=float)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--collection", choices=["properties", "projects"])
+    ap.add_argument("--feed-snapshot", nargs="?", const=str(DEFAULT_FEED_DIR), metavar="DIR",
+                    help="store each listing's position in data/feed/*.json as feed_pos (in-group tiebreak); "
+                         "run once at cut-over; default DIR=../data/feed")
     add_apply_flag(ap)
     args = ap.parse_args()
     apply = require_apply_allowed(args)
@@ -107,9 +146,16 @@ def main() -> int:
     if ro is None:
         print(f"!! cannot connect: {error}")
         return 1
+    snapshot = None
+    if args.feed_snapshot:
+        snapshot = load_feed_snapshot(Path(args.feed_snapshot))
+        print(f"  feed snapshot: {len(snapshot)} listing positions from {args.feed_snapshot}")
+        if not snapshot:
+            print("!! feed snapshot is empty (no data/feed/ggn*Properties.json found)")
+            return 1
     raw_db = raw_client(uri)[dbname] if apply else None
     cols = (args.collection,) if args.collection else ("properties", "projects")
-    summary = run(ro[dbname], raw_db=raw_db, apply=apply, since_hours=args.since_hours, limit=args.limit, collections=cols)
+    summary = run(ro[dbname], raw_db=raw_db, apply=apply, since_hours=args.since_hours, limit=args.limit, collections=cols, snapshot=snapshot)
     for coll, s in summary.items():
         print(f"  {coll}: scanned={s['scanned']} {'updated' if apply else 'would update'}={s['to_update']} distribution={s['distribution']}")
     return 0

@@ -195,7 +195,7 @@ class Catalog:
             row = mapping.property_row(d)
             if row is None:
                 continue
-            scored.append((rank_for_listing_row(row, mapping._first_seen(mapping.decode_bson(d))), d["_id"], row))
+            scored.append((rank_for_listing_row(row, mapping._first_seen(mapping.decode_bson(d)), d.get("feed_pos")), d["_id"], row))
         key = {
             "rank": lambda t: (-t[0], t[1]),
             "price_asc": lambda t: (_pv(t[2], category), t[1]),

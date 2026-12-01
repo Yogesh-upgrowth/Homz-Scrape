@@ -16,19 +16,27 @@ does, so the image key is constant within a tier and the order reduces to
     rank = group_score * 10**10 + tiebreak          (higher ranks first, so the
                                                      index is {display_rank: -1})
     group_score = 5 - (tier * 2 + (0 if RERA else 1))   -> 5 (best) .. 0
-    tiebreak    = OLDEST first_seen_at first (2e9 - epoch seconds). The feed order the
-                  site sorts from is Mongo natural (= insertion) order, which measured
-                  99% non-decreasing in firstSeenAt on the live export, so oldest-first
-                  is the closest doc-local stand-in; it is doc-local so one document can
-                  be ranked without renumbering its neighbours.
+
+Tiebreak inside a group (owner decision, option (b), see DECISIONS_NEEDED #3):
+
+  * Rows with a `feed_pos` SNAPSHOT (their index in the exporter's data/feed/<segment>.json,
+    captured once at backfill time) rank by it, earlier position first. tiebreak =
+    SNAPSHOT_BASE + (SNAPSHOT_SPAN - feed_pos), always >= SNAPSHOT_BASE. On cut-over the
+    first pages are therefore row-for-row what the site renders from the feed today.
+  * Rows WITHOUT a snapshot (added by the scraper after the backfill) come AFTER every
+    snapshotted row of the same group, NEWEST first_seen_at first:
+    tiebreak = min(first_seen epoch seconds, SNAPSHOT_BASE - 1). A missing date ranks last (1).
+    Doc-local, so one document is ranked without renumbering its neighbours, and
+    rank order = (group, snapshotted by feed position, then new rows newest first, then _id).
 
 0 means "not served": unpublishable rows (feed `is_publishable` false) and
 duplicates (canonical_id set). The API lists only `display_rank > 0`.
 
-Deliberate approximation (see DECISIONS_NEEDED.md): the site's inner order is the
-exporter's Mongo natural order, which is not reproducible exactly; we use
-oldest-first_seen_at. The six-group structure is exact and is verified against the site's TS logic by
-scripts/check_rank_parity.py.
+Projects keep their simpler rule (own-image projects first, then oldest first_seen_at): the
+site has no single global project order to match.
+
+The six-group structure and the snapshot ordering are verified row for row against the site's
+real TypeScript sorts by scripts/check_rank_parity.py.
 """
 
 from __future__ import annotations
@@ -99,17 +107,35 @@ def group_index(row: Mapping[str, Any]) -> int:
 
 
 TIEBREAK_BASE = 2_000_000_000
+SNAPSHOT_BASE = 5 * 10**9  # snapshotted rows live in [SNAPSHOT_BASE, GROUP_SPAN), new rows in [1, SNAPSHOT_BASE)
+SNAPSHOT_SPAN = GROUP_SPAN - SNAPSHOT_BASE - 1  # max feed_pos (about 5e9, far above any segment)
 
 
 def tiebreak(first_seen_at: datetime | None) -> int:
-    """Higher = earlier in the list: older first_seen_at ranks higher. Missing => lowest."""
+    """OLDEST first_seen_at ranks higher. Missing => lowest. Used for projects only."""
     if not isinstance(first_seen_at, datetime):
         return 1
     return max(1, min(TIEBREAK_BASE - int(first_seen_at.timestamp()), GROUP_SPAN - 1))
 
 
-def rank_for_listing_row(row: Mapping[str, Any], first_seen_at: datetime | None) -> int:
-    return (5 - group_index(row)) * GROUP_SPAN + tiebreak(first_seen_at)
+def tiebreak_new(first_seen_at: datetime | None) -> int:
+    """Rows without a feed snapshot: NEWEST first_seen_at first, always below every snapshotted row."""
+    if not isinstance(first_seen_at, datetime):
+        return 1
+    return max(1, min(int(first_seen_at.timestamp()), SNAPSHOT_BASE - 1))
+
+
+def tiebreak_snapshot(feed_pos: int) -> int:
+    """Earlier feed position ranks higher; always >= SNAPSHOT_BASE."""
+    return SNAPSHOT_BASE + SNAPSHOT_SPAN - max(0, min(int(feed_pos), SNAPSHOT_SPAN))
+
+
+def listing_tiebreak(first_seen_at: datetime | None, feed_pos: int | None) -> int:
+    return tiebreak_snapshot(feed_pos) if isinstance(feed_pos, int) and not isinstance(feed_pos, bool) else tiebreak_new(first_seen_at)
+
+
+def rank_for_listing_row(row: Mapping[str, Any], first_seen_at: datetime | None, feed_pos: int | None = None) -> int:
+    return (5 - group_index(row)) * GROUP_SPAN + listing_tiebreak(first_seen_at, feed_pos)
 
 
 def rank_for_project_row(row: Mapping[str, Any], first_seen_at: datetime | None) -> int:

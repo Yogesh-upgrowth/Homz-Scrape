@@ -98,7 +98,7 @@ two entries for one answer. Callers should build canonical URLs directly (`app/p
 | 4.4 envelope | `app/errors.py`, handlers in `app/main.py` |
 | 5 indexes | `app/indexes.py`, `scripts/ensure_indexes.py` (dry-run, `--explain`) |
 | 5.1 guardrails | `app/db.py` (one client/instance, pool 5, short timeouts, `maxTimeMS` on every op, semaphore, 503 instead of unbounded queueing), `app/readonly.py` (allow-list wrapper; no write method is reachable), projections in `app/mapping.py` / `app/catalog.py`, `is_active: true` on every query, allow-listed params, page cap 50 |
-| 6 display_rank | `app/rank.py` (logic), `scripts/backfill_display_rank.py` (backfill + post-scrape), `scripts/check_rank_parity.py` (vs the site's TS) |
+| 6 display_rank | `app/rank.py` (logic), `scripts/backfill_display_rank.py` (backfill with `--feed-snapshot` = in-group order from the current feed position, then post-scrape mode), `scripts/check_rank_parity.py` (vs the site's TS) |
 | 7 caching | `Cache-Control` + `Vercel-Cache-Tag` in `app/main.py`; `scripts/refresh_cache.py` purges tags; draft CI steps in `docs/refresh-workflow-draft.yml` |
 
 Cache tags per response: `homz-api`, `properties:<category>` or `projects:<kind>`, plus `property:<id>` /

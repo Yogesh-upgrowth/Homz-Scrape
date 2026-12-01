@@ -33,3 +33,27 @@ def test_coming_soon_counts_as_no_photo():
     assert R.demotion_tier({**row, "images": ["https://x/real.webp"]}) == 0
     assert R.demotion_tier({"id": "magicbricks:1", "images": ["https://x/real.webp"]}) == 1
     assert R.demotion_tier({"id": "magicbricks:1", "images": ["https://x/assets/images/logo.png"]}) == 2
+
+
+def test_snapshot_rows_rank_by_feed_position_and_precede_new_rows(sample):
+    from datetime import datetime, timezone
+
+    row = sample["sale"][0]
+    t_old = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    t_new = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    snap_early = R.rank_for_listing_row(row, t_old, 0)
+    snap_late = R.rank_for_listing_row(row, t_new, 24000)
+    new_newer = R.rank_for_listing_row(row, t_new, None)
+    new_older = R.rank_for_listing_row(row, t_old, None)
+    no_date = R.rank_for_listing_row(row, None, None)
+    # same group: earlier feed position first, every snapshotted row before every new row,
+    # new rows newest first, undated last
+    assert snap_early > snap_late > new_newer > new_older > no_date >= R.group_index(row) * 0 + (5 - R.group_index(row)) * R.GROUP_SPAN + 1
+    for r in (snap_early, snap_late, new_newer, new_older, no_date):
+        assert R.group_of_rank(r) == R.group_index(row)
+
+
+def test_snapshot_never_crosses_group_boundary():
+    assert R.tiebreak_snapshot(0) < R.GROUP_SPAN
+    assert R.tiebreak_snapshot(10**12) >= R.SNAPSHOT_BASE
+    assert R.tiebreak_new(__import__("datetime").datetime(2999, 1, 1)) < R.SNAPSHOT_BASE

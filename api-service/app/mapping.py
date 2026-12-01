@@ -29,7 +29,7 @@ from app.vendor.freshness import lifecycle_from_doc
 # --------------------------------------------------------------------------
 
 _LIFECYCLE = ("first_seen_at", "created_at", "last_seen_at", "is_active", "delisted_at", "scraped_at")
-_GUARD = ("canonical_id", "display_rank", "feed_kind")
+_GUARD = ("canonical_id", "display_rank", "feed_kind", "feed_pos")
 
 PROPERTY_PROJECTION: dict[str, int] = {
     **{k: 1 for k in (
@@ -195,7 +195,7 @@ def project_card(row: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
-def compute_property_rank(doc: dict[str, Any]) -> int:
+def compute_property_rank(doc: dict[str, Any], feed_pos: int | None = None) -> int:
     """0 = not served (duplicate, invalid, unpublishable, unknown category); else display_rank."""
     from app.rank import rank_for_listing_row
 
@@ -205,7 +205,8 @@ def compute_property_rank(doc: dict[str, Any]) -> int:
     row = property_row(decoded, require_publishable=True)
     if row is None:
         return 0
-    return rank_for_listing_row(row, _first_seen(decoded))
+    pos = doc.get("feed_pos") if doc.get("feed_pos") is not None else feed_pos  # a stored snapshot is never replaced
+    return rank_for_listing_row(row, _first_seen(decoded), pos)
 
 
 def compute_project_rank(doc: dict[str, Any]) -> tuple[int, str | None]:

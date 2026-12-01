@@ -12,12 +12,12 @@ Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, 
 ## Test results (measured)
 | Run | Result |
 |---|---|
-| `pytest` offline (mongomock + committed feed sample) | 129 passed, 8 skipped (the opt-in live ones) |
+| `pytest` offline (mongomock + committed feed sample) | 132 passed, 8 skipped (the opt-in live ones) |
 | `RUN_LOCAL_MONGO=1` (local mongod, real Decimal128, AsyncMongoClient, native `$median`) | all passed, 0 skipped |
 | `RUN_ATLAS_TESTS=1` | **skipped: Atlas rejects the credentials (`bad auth`)**. Not run against Atlas at all. |
 | `check_feed_roundtrip.py` (every feed row -> doc -> API mapping) | Sale 25,116 / Rent 15,121 / Commercial 572 / Pg 1 / Residential projects 1,531 / Commercial projects 577: **100.00% identical** |
 | Local API vs feed list totals | identical: 25,116 / 15,121 / 572 / 1 / 1,531 / 577 (the repo's Dec-1 export; the proposal's ~20,957 / 12,945 / 549 / 1,463 / 635 are the older Oct/Nov numbers) |
-| `check_rank_parity.py` (site's real TS sorts via node) | exact order parity with feed-position tiebreak on Sale/Rent/Commercial; six-group sequence identical with the production tiebreak |
+| `check_rank_parity.py` (site's real TS sorts via node, real backfill path with `--feed-snapshot` data) | **exact row-for-row parity**: Sale 25,116 / Rent 15,121 / Commercial 572; new-row rule (after snapshotted, newest first) holds |
 | `sync_vendor.py --check` | in sync |
 
 ## Index / query findings (local mongod 8.2.1, 40,810 + 2,108 docs, explain)
@@ -51,6 +51,6 @@ Branch `feat/homz-api` in worktree `Homz-Scrape-api`. Not pushed, not deployed, 
 ## Known gaps / not done
 - Never connected to Atlas: stored `sector`/`locality` string formats, real document sizes, real index list, Atlas explain and timings are unverified. All Atlas-dependent checks are written and skip cleanly.
 - `display_rank`, `feed_kind` and the 12 indexes do not exist in Atlas; list endpoints return `RANK_NOT_READY` until the owner runs the backfill.
-- In-group ordering is an approximation (DECISIONS_NEEDED #3).
+- In-group ordering: option (b) implemented (feed-position snapshot, DECISIONS_NEEDED #3); needs the one-time `--feed-snapshot` backfill by the owner.
 - Vercel-side behaviours (cache tag honoured, purge latency, cold start, ignoreCommand in practice) need a deploy; marked VERIFY in README.
 - The site (Homzrealtor) was not changed; its use of the API is a later phase.

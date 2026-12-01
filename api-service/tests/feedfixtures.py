@@ -104,7 +104,7 @@ def _status(label: str) -> str:
     return STATUS_REV.get(label, PossessionStatus.UNKNOWN.value)
 
 
-def property_doc(row: dict[str, Any], *, with_rank: bool = True) -> dict[str, Any]:
+def property_doc(row: dict[str, Any], *, with_rank: bool = True, feed_pos: int | None = None) -> dict[str, Any]:
     source, source_id = row["id"].split(":", 1)
     is_rent = row["listingType"] == "rent"
     price_text = row["price"]
@@ -144,7 +144,9 @@ def property_doc(row: dict[str, Any], *, with_rank: bool = True) -> dict[str, An
         **_lifecycle(row),
     }
     if with_rank:
-        doc["display_rank"] = R.rank_for_listing_row(row, doc["first_seen_at"] or doc["scraped_at"])
+        doc["display_rank"] = R.rank_for_listing_row(row, doc["first_seen_at"] or doc["scraped_at"], feed_pos)
+        if feed_pos is not None:
+            doc["feed_pos"] = feed_pos
     return doc
 
 

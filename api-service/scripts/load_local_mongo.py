@@ -38,7 +38,7 @@ def main() -> int:
     ap.add_argument("--db", default="homz_bench")
     ap.add_argument("--pad-bytes", type=int, default=4000)
     ap.add_argument("--indexes", action="store_true", help="also create the api indexes (local only)")
-    ap.add_argument("--no-rank", action="store_true", help="omit display_rank / feed_kind")
+    ap.add_argument("--no-rank", action="store_true", help="omit display_rank / feed_kind / feed_pos (then run backfill_display_rank.py --feed-snapshot ...)")
     args = ap.parse_args()
     if not is_local_uri(args.uri):
         print("REFUSED: load_local_mongo only writes to a local mongod (127.0.0.1 / localhost).")
@@ -53,8 +53,8 @@ def main() -> int:
     for seg in ("ggnSaleProperties", "ggnRentProperties", "ggnCommercialProperties", "ggnPgProperties"):
         batch = []
         seg_rows = rows(seg)
-        for r in seg_rows:
-            d = FX.property_doc(r, with_rank=not args.no_rank)
+        for pos, r in enumerate(seg_rows):
+            d = FX.property_doc(r, with_rank=not args.no_rank, feed_pos=None if args.no_rank else pos)
             d["raw"] = dict(pad)
             batch.append(d)
             if len(batch) >= 400:
