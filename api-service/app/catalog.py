@@ -184,6 +184,28 @@ class Catalog:
             raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
         return await self._fallback_projects(kind, q, skip)
 
+    # ------------------------------------------------------------------ export (full rows, paged)
+    async def export_properties(self, category: str, page: int, limit: int) -> tuple[list[dict], int]:
+        """Full feed rows (the detail shape) in display_rank order: the site rebuilds a segment from these."""
+        if not await self._has_rank(PROPERTIES, {}):
+            raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
+        flt = property_filter(category, ListQuery(), self.s)
+        docs, total = await _both(
+            self.gw.find(PROPERTIES, flt, mapping.PROPERTY_PROJECTION, sort=RANK_SORT, skip=(page - 1) * limit, limit=limit),
+            self.gw.count(PROPERTIES, flt),
+        )
+        return [r for d in docs if (r := mapping.property_row(d))], total
+
+    async def export_projects(self, kind: str, page: int, limit: int) -> tuple[list[dict], int]:
+        if not await self._has_rank(PROJECTS, {}):
+            raise ApiError(503, "RANK_NOT_READY", "display_rank has not been backfilled yet")
+        flt = project_filter(kind, ListQuery(), self.s)
+        docs, total = await _both(
+            self.gw.find(PROJECTS, flt, mapping.PROJECT_PROJECTION, sort=RANK_SORT, skip=(page - 1) * limit, limit=limit),
+            self.gw.count(PROJECTS, flt),
+        )
+        return [r for d in docs if (r := mapping.project_row(d))], total
+
     # ---- computed fallback (tests / pre-backfill only; bounded, flagged via header) ----
     async def _fallback_properties_full(self, category: str, q: ListQuery) -> tuple[list[dict], int, str]:
         flt = property_filter(category, q, self.s, ranked=False)

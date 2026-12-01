@@ -298,3 +298,31 @@ def test_aggregate_endpoints_reject_unknown_params(client):
     assert client.get("/v1/stats/sectors?foo=1").status_code == 400
     assert client.get("/v1/sitemap/sale?foo=1").status_code == 400
     assert client.get("/v1/stats/sectors?category=rent&city=gurgaon").status_code == 200
+
+
+def test_export_properties_full_rows_in_rank_order_and_paged(client, sample):
+    import app.rank as R
+
+    got, page = [], 1
+    while True:
+        body = client.get(f"/v1/properties/sale/export?page={page}&limit=40").json()
+        assert body["success"]
+        got += body["data"]
+        if not body["pagination"]["hasNextPage"]:
+            break
+        page += 1
+    assert body["pagination"]["total"] == len(sample["sale"]) == len(got)
+    by_id = {r["id"]: r for r in sample["sale"]}
+    assert all(row == by_id[row["id"]] for row in got)  # the feed row verbatim, all fields
+    keys = [R.site_order_key(row) for row in got]
+    assert keys == sorted(keys)
+
+
+def test_export_projects_and_validation(client, sample):
+    body = client.get("/v1/projects/residential/export?limit=200").json()
+    assert body["success"] and len(body["data"]) == len(sample["residential"]) and "id" in body["data"][0]
+    assert client.get("/v1/properties/sale/export?limit=201").status_code == 400
+    assert client.get("/v1/properties/sale/export?page=0").status_code == 400
+    assert client.get("/v1/properties/sale/export?bogus=1").status_code == 400
+    r = client.get("/v1/properties/rent/export?limit=5")
+    assert r.headers["vercel-cache-tag"] == "homz-api,properties:rent,export"

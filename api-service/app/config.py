@@ -34,6 +34,7 @@ class Settings:
     socket_timeout_ms: int = 6000
     semaphore_wait_s: float = 3.0  # waiting longer than this => 503, never queue forever
     max_page_size: int = 50
+    export_max_page_size: int = 200  # /export endpoints: full rows, for the site's segment-shaped consumers
     default_page_size: int = 20
     max_skip: int = 50_000
     sitemap_page_size: int = 5000
@@ -64,6 +65,7 @@ class Settings:
             socket_timeout_ms=_int("API_SOCKET_TIMEOUT_MS", 6000),
             semaphore_wait_s=float(os.environ.get("API_SEMAPHORE_WAIT_S", 3.0)),
             max_page_size=_int("API_MAX_PAGE_SIZE", 50),
+            export_max_page_size=_int("API_EXPORT_MAX_PAGE_SIZE", 200),
             default_page_size=_int("API_DEFAULT_PAGE_SIZE", 20),
             max_skip=_int("API_MAX_SKIP", 50_000),
             sitemap_page_size=_int("API_SITEMAP_PAGE_SIZE", 5000),

@@ -54,6 +54,7 @@ python scripts/benchmark.py        # rewrites BENCHMARKS.md
 | `API_SERVER_SELECTION_TIMEOUT_MS`, `API_CONNECT_TIMEOUT_MS`, `API_SOCKET_TIMEOUT_MS` | 3000 / 3000 / 6000 | short driver timeouts |
 | `API_SEMAPHORE_WAIT_S` | 3.0 | wait for a slot, then 503 `BUSY` + `Retry-After` |
 | `API_MAX_PAGE_SIZE`, `API_DEFAULT_PAGE_SIZE`, `API_MAX_SKIP` | 50, 20, 50000 | pagination caps |
+| `API_EXPORT_MAX_PAGE_SIZE` | 200 | cap for `/export` (full rows, about 0.4 MB per 200 sale rows) |
 | `API_SITEMAP_PAGE_SIZE` | 5000 | ids per sitemap page |
 | `API_CACHE_CONTROL` | `s-maxage=86400, stale-while-revalidate=604800` | |
 | `API_RANK_FALLBACK` | off | compute order in Python when `display_rank` is absent (tests/migration only, flagged by header) |
@@ -67,6 +68,8 @@ python scripts/benchmark.py        # rewrites BENCHMARKS.md
 /v1/properties/{category}?city&locality&sector&type&bedrooms&minPrice&maxPrice&sort&page&limit
 /v1/projects/{kind}?city&sector&status&sort&page&limit
 /v1/properties/{category}/facets?city
+/v1/properties/{category}/export?page&limit<=200   full feed rows in display_rank order (the site's segment-shaped consumers; Homzrealtor phase)
+/v1/projects/{kind}/export?page&limit<=200            same for projects (rows carry `id`)
 /v1/stats/sectors?category&city
 /v1/sitemap/{sale|rent|commercial|pg|project-residential|project-commercial}?page
 /v1/health[?deep=1]

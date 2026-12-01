@@ -142,6 +142,31 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         data = await catalog().facets(category, q.city)
         return cached(errors.ok(data), ["homz-api", f"properties:{category}", "aggregates"])
 
+    def export_paging(request: Request) -> tuple[int, int]:
+        only_params(request, "page", "limit")
+        try:
+            page = int(request.query_params.get("page", "1"))
+            limit = int(request.query_params.get("limit", str(settings.export_max_page_size)))
+        except ValueError:
+            raise ApiError(400, "INVALID_PARAMETER", "page and limit must be integers") from None
+        if page < 1 or not 1 <= limit <= settings.export_max_page_size or (page - 1) * limit > settings.max_skip:
+            raise ApiError(400, "INVALID_PARAMETER", f"page >= 1 and 1 <= limit <= {settings.export_max_page_size}")
+        return page, limit
+
+    @app.get("/v1/properties/{category}/export")
+    async def property_export(category: str, request: Request) -> JSONResponse:
+        check_category(category)
+        page, limit = export_paging(request)
+        rows, total = await catalog().export_properties(category, page, limit)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"properties:{category}", "export"])
+
+    @app.get("/v1/projects/{kind}/export")
+    async def project_export(kind: str, request: Request) -> JSONResponse:
+        check_kind(kind)
+        page, limit = export_paging(request)
+        rows, total = await catalog().export_projects(kind, page, limit)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", f"projects:{kind}", "export"])
+
     @app.get("/v1/properties/{category}/{doc_id}")
     async def property_detail(category: str, doc_id: str) -> JSONResponse:
         check_category(category)
