@@ -62,7 +62,22 @@ for (const facet of [...staticFacets, ...locationHubs]) {
   const pages = Math.min(sm.SITEMAP_MAX_PAGE, Math.max(1, Math.ceil(pageable.length / facets.LISTING_PAGE_SIZE)));
   sitemapFacets.push({ slug: facet.slug, location: Boolean(facet.location), pages, lastmod: iso(maxDate(pageable.map((p) => p.updatedAt))) });
 }
-const cnt = (fn, rows) => { const m = {}; for (const p of rows) { const k = fn(p); if (k) m[k] = (m[k] || 0) + 1; } return Object.fromEntries(Object.entries(m)); };
+// vsCity of buildHubReport, extracted by calling the REAL function (cut listings = the city's own cut)
+const norm = site.require("@/lib/intelligence/normalize");
+const cityCuts = {};
+if (category === "Sale" || category === "Rent") {
+  const cuts = [1, 2, 3, 4].map((n) => ({ key: `bhk:${n}`, cut: { bhk: n, propertyType: null } }))
+    .concat([{ key: "type:builder_floor", cut: { bhk: null, propertyType: "builder_floor" } }]);
+  for (const { key, cut } of cuts) {
+    const inCut = sorted.filter((p) => hubReport.inCut(p, cut));
+    const rep = hubReport.buildHubReport({
+      listings: inCut, category, place: "Gurgaon", cut, sectorListings: sorted, cityListings: sorted,
+      otherSideListings: [], societyOf: pv.extractProjectName, formatInr: norm.formatInr,
+    });
+    cityCuts[key] = rep && rep.vsCity ? { cityValue: rep.vsCity.cityValue, cityCount: rep.vsCity.cityCount } : null;
+  }
+}
+const cnt =(fn, rows) => { const m = {}; for (const p of rows) { const k = fn(p); if (k) m[k] = (m[k] || 0) + 1; } return Object.fromEntries(Object.entries(m)); };
 
 const expected = {
   facets: filters.computeFacets(sorted),
@@ -70,6 +85,7 @@ const expected = {
   sector_counts: cnt(loc.listingSectorToken, pageRows),
   corridor_counts: cnt(loc.listingCorridorSlug, pageRows),
   locality_counts: cnt(loc.listingLocalitySlug, pageRows),
+  city_cuts: hasHubRoutes ? cityCuts : null,
   location_hubs: hasHubRoutes ? facets.buildLocationHubs(pageRows, category).map((h) => ({ slug: h.facet.slug, count: h.count })) : [],
   sitemap: {
     index_lastmod: iso(maxDate(properties.map((p) => p.updatedAt))),

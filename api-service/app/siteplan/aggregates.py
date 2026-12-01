@@ -28,6 +28,7 @@ from typing import Any, Callable, Mapping
 
 from . import facets as F
 from . import filters as FL
+from . import hubcuts as HC
 
 HIDDEN_LISTING_IDS = frozenset(["squareyards:10581254"])
 
@@ -37,6 +38,8 @@ class Deps:
     furnishing_of: Callable[[dict], Any]
     review_ok: Callable[[dict], bool]
     slug_of: Callable[[dict], str]
+    society_of: Callable[[dict], Any] | None = None  # extractProjectName
+    floor_number_of: Callable[[dict], Any] | None = None  # unitFacts().floor?.number
 
 
 _DATE_RE = re.compile(
@@ -164,6 +167,9 @@ def build_aggregates(
         "corridor_counts": _counts(ctx.corridor, page_rows),
         "locality_counts": _counts(ctx.locality, page_rows),
         "location_hubs": hub_list(F.build_location_hubs(page_rows, category, ctx)) if has_hub_routes else [],
+        "city_cuts": HC.city_cuts(sorted_rows, category, deps.society_of, deps.floor_number_of)
+        if deps.society_of and deps.floor_number_of
+        else None,
         "sitemap": {
             "index_lastmod": max_date_iso([p.get("updatedAt") for p in properties]),
             "facets": sitemap_facets,

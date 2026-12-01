@@ -16,7 +16,7 @@ feed snapshot: ensure_indexes -> backfill_display_rank (+ --feed-snapshot once) 
 
 Stored docs (collection `site_aggregates`, `_id` = "properties:<sale|rent|commercial|pg>:<name>"):
   facets, meta, sector_counts, corridor_counts, locality_counts, location_hubs, sitemap, city_cuts
-each {_id, ...payload, v: 1, updated_at}. `updated_at` is not part of the comparison.
+each {_id, data: <payload>, v: 1, updated_at}. `updated_at` is not part of the comparison.
 """
 
 from __future__ import annotations
@@ -71,12 +71,33 @@ def build_for_category(rows: list[dict], category: str, now: datetime) -> dict:
             furn[k] = UF.unit_facts(p).get("furnishing")
         return furn[k]
 
-    deps = A.Deps(furnishing_of=furnishing_of, review_ok=lambda p: RV.review_indexable(p, year), slug_of=SL.slug_for_property)
+    def floor_number_of(p: dict):
+        f = UF.unit_facts(p).get("floor")
+        return f.get("number") if f else None
+
+    deps = A.Deps(
+        furnishing_of=furnishing_of,
+        review_ok=lambda p: RV.review_indexable(p, year),
+        slug_of=SL.slug_for_property,
+        society_of=SL.extract_project_name,
+        floor_number_of=floor_number_of,
+    )
     return A.build_aggregates(sanitized, plan, category, deps)
 
 
+def _plain(v):
+    """JSON-shaped copy; integral floats become ints (JS has one number type: 25000.0 is 25000)."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_plain(x) for x in v]
+    if isinstance(v, float) and v.is_integer() and abs(v) < 2**53:
+        return int(v)
+    return v
+
+
 def stored_form(agg_id: str, payload: dict, now: datetime) -> dict:
-    return {"_id": agg_id, **json.loads(json.dumps(payload)), "v": VERSION, "updated_at": now}
+    return {"_id": agg_id, "data": _plain(json.loads(json.dumps(payload))), "v": VERSION, "updated_at": now}
 
 
 def differs(old: dict | None, new: dict) -> bool:
@@ -93,7 +114,7 @@ def run(db, *, raw_db=None, apply: bool = False, categories=tuple(CATEGORIES), n
     out: dict = {}
     for slug in categories:
         category = CATEGORIES[slug]
-        flt = property_filter(category, ListQuery(), settings)
+        flt = property_filter(slug, ListQuery(), settings)
         cursor = db["properties"].find(flt, mapping.PROPERTY_PROJECTION, max_time_ms=120000)
         docs = list(cursor.limit(limit) if limit else cursor)
         rows = segment_rows(docs)

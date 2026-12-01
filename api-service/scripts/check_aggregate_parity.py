@@ -85,6 +85,8 @@ def python_side(rows_doc: dict, side: dict, category: str, ported: bool):
         furnishing_of=lambda p: side[p["id"]]["furnishing"] if p.get("id") in side else None,
         review_ok=lambda p: side[p["id"]]["review"],
         slug_of=lambda p: side[p["id"]]["slug"],
+        society_of=lambda p: side[p["id"]]["society"],
+        floor_number_of=lambda p: (side[p["id"]]["floor"] or {}).get("number"),
     )
     return A.build_aggregates(rows, plan, category, deps)
 
