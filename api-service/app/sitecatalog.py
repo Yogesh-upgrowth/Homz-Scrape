@@ -105,12 +105,12 @@ class SiteCatalog:
 
     async def slice(
         self, category: str, *, sector: str | None, society: str | None, page: int, limit: int, order: str,
-        society_slug: str | None = None
+        society_slug: str | None = None, corridor: str | None = None, locality: str | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         """A bounded slice: the rows of one sector token and/or one society key, in segment (`pos`) or
         sorted (`spos`) order. For the sector hubs and society comparisons; never a whole segment."""
-        if not sector and not society and not society_slug:
-            raise ApiError(400, "INVALID_PARAMETER", "sector, society or society_slug is required")
+        if not (sector or society or society_slug or corridor or locality):
+            raise ApiError(400, "INVALID_PARAMETER", "sector, society, society_slug, corridor or locality is required")
         flt = {**self._base(category)}
         if sector:
             flt["site.sector"] = sector
@@ -118,6 +118,10 @@ class SiteCatalog:
             flt["site.society"] = society
         if society_slug:  # slugify(extractProjectName): the key the site files a listing under a project (listingsByProject)
             flt["site.society_slug"] = society_slug
+        if corridor:
+            flt["site.corridor"] = corridor
+        if locality:
+            flt["site.locality"] = locality
         key = "site.spos" if order == "spos" else "site.pos"
         docs, total = await _both(
             self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[(key, 1)], skip=(page - 1) * limit, limit=limit),
