@@ -8,7 +8,7 @@ const fs = require("fs");
 const path = require("path");
 const Module = require("module");
 
-function loadSite(siteDir, extraStubs = {}) {
+function loadSite(siteDir, extraStubs = {}, transform = null) {
   const ts = require(path.join(siteDir, "node_modules", "typescript"));
   const cache = new Map();
   const STUB_PREFIXES = ["next/", "server-only", "react", "lucide-react", "framer-motion"];
@@ -41,7 +41,8 @@ function loadSite(siteDir, extraStubs = {}) {
       if (file in extraStubs) return extraStubs[file];
       if (cache.has(file)) return cache.get(file).exports;
       if (file.endsWith(".json")) return JSON.parse(fs.readFileSync(file, "utf8"));
-      const src = fs.readFileSync(file, "utf8");
+      let src = fs.readFileSync(file, "utf8");
+      if (transform) src = transform(file, src);
       const out = file.endsWith(".js") || file.endsWith(".mjs")
         ? src
         : ts.transpileModule(src, {
