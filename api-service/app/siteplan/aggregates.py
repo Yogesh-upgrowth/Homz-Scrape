@@ -16,7 +16,7 @@ Inputs
 
 Output (one dict per aggregate; the backfill stores each as a doc in `site_aggregates`
 with _id "properties:<category>:<name>"):
-  facets, meta, sector_counts, corridor_counts, locality_counts, location_hubs, sitemap
+  facets, meta, sector_counts, corridor_counts, locality_counts, location_hubs, sitemap, city_cuts, city_market
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from typing import Any, Callable, Mapping
 from . import facets as F
 from . import filters as FL
 from . import hubcuts as HC
+from . import citymarket as CM
 
 HIDDEN_LISTING_IDS = frozenset(["squareyards:10581254"])
 
@@ -170,6 +171,7 @@ def build_aggregates(
         "city_cuts": HC.city_cuts(sorted_rows, category, deps.society_of, deps.floor_number_of)
         if deps.society_of and deps.floor_number_of
         else None,
+        "city_market": CM.build_city_market(sorted_rows, category) if has_hub_routes else None,
         "sitemap": {
             "index_lastmod": max_date_iso([p.get("updatedAt") for p in properties]),
             "facets": sitemap_facets,

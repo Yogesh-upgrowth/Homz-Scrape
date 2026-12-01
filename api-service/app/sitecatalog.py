@@ -15,6 +15,7 @@ A document that is not served has no `site` field.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from typing import Any
@@ -27,6 +28,10 @@ from app.errors import ApiError
 from app.params import listing_types_for
 
 AGGREGATES = "site_aggregates"
+SITE_PROJECTS = "site_projects"
+CITY_RE = re.compile(r"^[A-Za-z]{2,12}$")
+MATCH_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{3,239}$")
+SECTOR_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,59}$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~\-]{0,239}$")
 TAIL_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9 \-]{0,119}$")
@@ -157,3 +162,60 @@ class SiteCatalog:
             dates = [x for x in (d.get("scraped_at"), d.get("last_seen_at")) if isinstance(x, datetime)]
             items.append({"slug": (d.get("site") or {}).get("slug"), "updatedAt": max(dates).isoformat() if dates else None})
         return items, total
+
+    # ---------------------------------------------------------------- project catalogue (stored output of the site's own code)
+    # Collection `site_projects`, written by scripts/backfill_site_catalogue.py from the site's
+    # scripts/build-derived-aggregates.mjs: one document per catalogue project
+    #   {_id: "<city>:<slug>", city, slug, ord (catalogue order), sector_slug, json (the NormalizedProject as JSON text)}
+    # and one per collapsed duplicate {_id: "<city>:<alias>", city, slug, alias_of}. JSON text keeps the exact
+    # value the site's normaliser produced (no BSON key or number-type surprises).
+    @staticmethod
+    def _project(doc: dict[str, Any]) -> dict[str, Any]:
+        return json.loads(doc["json"])
+
+    def _check_city(self, city: str) -> None:
+        if not CITY_RE.match(city):
+            raise ApiError(404, "NOT_FOUND", "Project not found")
+
+    async def project_by_slug(self, city: str, slug: str) -> dict[str, Any]:
+        """getProjectBySlugResolved(): the project, plus the slug whose page is canonical (a collapsed duplicate
+        resolves to its survivor)."""
+        self._check_city(city)
+        if not SLUG_RE.match(slug):
+            raise ApiError(404, "NOT_FOUND", "Project not found")
+        doc = await self.gw.find_one(SITE_PROJECTS, {"_id": f"{city}:{slug}"}, {})
+        if doc is not None and doc.get("alias_of"):
+            doc = await self.gw.find_one(SITE_PROJECTS, {"_id": f"{city}:{doc['alias_of']}"}, {})
+        if doc is None or "json" not in doc:
+            raise ApiError(404, "NOT_FOUND", "Project not found")
+        return {"project": self._project(doc), "canonicalSlug": doc["slug"]}
+
+    async def project_match(self, city: str, wanted: str) -> dict[str, Any] | None:
+        """matchProject(): exact slug, else the FIRST project (catalogue order) whose slug starts with `wanted` or
+        is a prefix of it. None when there is no hit (the site then shows no project block)."""
+        self._check_city(city)
+        if not MATCH_RE.match(wanted):
+            return None
+        exact = await self.gw.find_one(SITE_PROJECTS, {"_id": f"{city}:{wanted}", "ord": {"$gte": 0}}, {})
+        if exact is not None:
+            return self._project(exact)
+        prefixes = [wanted[:i] for i in range(1, len(wanted))]
+        flt = {"city": city, "ord": {"$gte": 0}, "$or": [{"slug": {"$in": prefixes}}, {"slug": {"$regex": "^" + re.escape(wanted)}}]}
+        docs = await self.gw.find(SITE_PROJECTS, flt, {}, limit=50)
+        if not docs:
+            return None
+        return self._project(min(docs, key=lambda d: d["ord"]))
+
+    async def projects_page(self, city: str, page: int, limit: int, sector_slug: str | None = None) -> tuple[list[dict[str, Any]], int]:
+        """The catalogue in catalogue order (the order every site list shows), optionally one sector."""
+        self._check_city(city)
+        flt: dict[str, Any] = {"city": city, "ord": {"$gte": 0}}
+        if sector_slug:
+            if not SECTOR_SLUG_RE.match(sector_slug):
+                return [], 0
+            flt["sector_slug"] = sector_slug
+        docs, total = await _both(
+            self.gw.find(SITE_PROJECTS, flt, {}, sort=[("ord", 1)], skip=(page - 1) * limit, limit=limit),
+            self.gw.count(SITE_PROJECTS, flt),
+        )
+        return [self._project(d) for d in docs], total

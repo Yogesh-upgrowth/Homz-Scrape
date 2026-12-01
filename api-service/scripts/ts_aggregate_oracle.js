@@ -22,6 +22,7 @@ const uf = site.require("@/lib/listings/unitFacts");
 const hubReport = site.require("@/lib/listings/hubReport");
 const sm = site.require("@/lib/seo/sitemapSegments");
 const loc = site.require("@/lib/listings/listingLocation");
+const cityMarket = site.require("@/lib/listings/cityMarket");
 
 const segment = path.basename(feedPath, ".json");
 const raw = JSON.parse(fs.readFileSync(feedPath, "utf8")).results;
@@ -86,6 +87,7 @@ const expected = {
   corridor_counts: cnt(loc.listingCorridorSlug, pageRows),
   locality_counts: cnt(loc.listingLocalitySlug, pageRows),
   city_cuts: hasHubRoutes ? cityCuts : null,
+  city_market: hasHubRoutes ? cityMarket.buildCityMarket(sorted, category) : null,
   location_hubs: hasHubRoutes ? facets.buildLocationHubs(pageRows, category).map((h) => ({ slug: h.facet.slug, count: h.count })) : [],
   sitemap: {
     index_lastmod: iso(maxDate(properties.map((p) => p.updatedAt))),

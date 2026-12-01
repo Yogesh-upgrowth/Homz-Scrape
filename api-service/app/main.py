@@ -238,6 +238,23 @@ def create_app(settings: Settings | None = None, db: ReadOnlyDatabase | None = N
         check_category(category)
         return cached(errors.ok(await site().by_tail(category, tail)), ["homz-api", f"properties:{category}", "site"])
 
+    @app.get("/v1/site/projects/{city}/by-slug/{slug}")
+    async def site_project_by_slug(city: str, slug: str) -> JSONResponse:
+        data = await site().project_by_slug(city, slug)
+        return cached(errors.ok(data), ["homz-api", "projects:site", f"project:{data['canonicalSlug']}", "site"])
+
+    @app.get("/v1/site/projects/{city}/match/{wanted}")
+    async def site_project_match(city: str, wanted: str) -> JSONResponse:
+        return cached(errors.ok(await site().project_match(city, wanted)), ["homz-api", "projects:site", "site"])
+
+    @app.get("/v1/site/projects/{city}")
+    async def site_projects(city: str, request: Request) -> JSONResponse:
+        only_params(request, "sector", "page", "limit")
+        page, limit = site_paging(request, 200, 200)
+        sector = request.query_params.get("sector") or None
+        rows, total = await site().projects_page(city, page, limit, sector)
+        return cached(errors.page(rows, page=page, limit=limit, total=total), ["homz-api", "projects:site", "site"])
+
     @app.get("/v1/site/aggregates/{agg_id}")
     async def site_aggregate(agg_id: str) -> JSONResponse:
         return cached(errors.ok(await site().aggregate(agg_id)), ["homz-api", "aggregates", "site"])
