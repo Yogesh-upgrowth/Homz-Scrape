@@ -35,7 +35,7 @@ MAX_IDS = 30
 
 PROPERTY_SITE_PROJECTION: dict[str, int] = {**mapping.PROPERTY_PROJECTION, "site": 1}
 # What a card page needs next to each row (the card href inputs) and nothing else.
-PAGE_SITE_KEYS = ("slug", "canonical_slug", "project_record", "indexable", "pos", "spos")
+PAGE_SITE_KEYS = ("slug", "canonical_slug", "project_record", "indexable", "reasons", "pos", "spos")
 
 
 def _site_view(doc: dict[str, Any], keys: tuple[str, ...] | None = None) -> dict[str, Any]:

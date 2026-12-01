@@ -63,7 +63,7 @@ def test_site_page_is_a_range_on_spos(api):
     r = c.get("/v1/properties/sale/site-page", params={"page": 1, "limit": 2}).json()
     assert [e["row"]["id"] for e in r["data"]] == [ids[5], ids[4]]  # spos 0 and 1
     assert r["pagination"]["total"] == 6 and r["data"][0]["site"]["spos"] == 0
-    assert set(r["data"][0]["site"]) <= {"slug", "canonical_slug", "project_record", "indexable", "pos", "spos"}
+    assert set(r["data"][0]["site"]) <= {"slug", "canonical_slug", "project_record", "indexable", "reasons", "pos", "spos"}
     assert c.get("/v1/properties/sale/site-page", params={"limit": 101}).status_code == 400
 
 
