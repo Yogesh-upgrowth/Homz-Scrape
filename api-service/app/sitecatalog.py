@@ -246,7 +246,9 @@ class SiteCatalog:
         catalogue exist."""
         out: dict[str, Any] = {"properties": {}, "problems": []}
         for slug in ("sale", "rent", "commercial", "pg"):
-            base = self._base(slug)
+            # Only SERVED listings carry a plan (backfill_site_plan covers display_rank > 0: duplicates and unpublishable
+            # rows have display_rank 0 and are never listed), so count that set, not every active row.
+            base = {**self._base(slug), "display_rank": {"$gt": 0}}
             served = await self.gw.count(PROPERTIES, base)
             planned = await self.gw.count(PROPERTIES, {**base, "site.spos": {"$gte": 0}})
             hidden = await self.gw.count(PROPERTIES, {**base, "site.hidden": True})
