@@ -77,6 +77,18 @@ def test_inactive_listing_is_404(make_client, sample):
     assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
 
 
+def test_legacy_project_without_is_active_is_served_but_false_is_404(make_client, sample):
+    """Legacy SquareYards projects have no is_active key; the feed treats them as active, so must the API."""
+    c, adb, raw, app = make_client()
+    pid = FX.project_id_from_row(sample["residential"][0])
+    raw["projects"].update_one({"_id": pid}, {"$unset": {"is_active": ""}})
+    assert c.get(f"/v1/projects/residential/{enc(pid)}").status_code == 200
+    n = c.get("/v1/projects/residential?limit=50").json()["pagination"]["total"]
+    assert n == len(sample["residential"])
+    raw["projects"].update_one({"_id": pid}, {"$set": {"is_active": False}})
+    assert c.get(f"/v1/projects/residential/{enc(pid)}").status_code == 404
+
+
 def test_unknown_category_and_kind(client):
     assert client.get("/v1/properties/land/x").status_code == 404
     assert client.get("/v1/properties/land").status_code == 404

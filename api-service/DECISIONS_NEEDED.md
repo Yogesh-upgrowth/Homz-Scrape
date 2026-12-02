@@ -105,7 +105,7 @@ configurations). The site still serves the last feed export (2026-11-28 run), so
   the stored value was richer than the feed (a RERA id, `recentUpdates` for 54 SquareYards projects). That is what "the site must look exactly the
   same" requires; the backup keeps the richer values should the owner prefer to keep them.
 
-## 21. 807 projects are not served: legacy documents have no `is_active` field (DECISION NEEDED, blocks the flip)
+## 21. 807 projects were not served: legacy documents have no `is_active` field (RESOLVED 2026-12-03: code fix, projects use `is_active: {"$ne": false}`)
 `projects` documents scraped before the freshness fields (SquareYards, 2026-08-09 and earlier) carry no `is_active` key at all: 620 residential +
 187 commercial. The scraper's own project exporter treats them as active (`is_active: {$ne: False}`, vendor/feed.py) and the feed carries all
 2,108; the API filters `is_active: True`, so `/v1/projects/<kind>/export` serves 913 + 391 = 1,304 of 2,108 and the catalogue, project pages and

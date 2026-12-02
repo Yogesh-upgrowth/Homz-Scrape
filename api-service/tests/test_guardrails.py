@@ -32,20 +32,27 @@ def test_every_query_has_max_time_ms(make_client, sample):
         assert (kw.get("max_time_ms") or kw.get("maxTimeMS")) <= 4000
 
 
+def _active_ok(flt):
+    """Properties need is_active True; projects accept a missing flag too ({"$ne": False}, legacy documents)."""
+    v = flt.get("is_active")
+    return v is True or v == {"$ne": False}
+
+
 def test_every_query_has_projection_and_is_active(make_client, sample):
     c, adb, raw, app = make_client()
     exercise(c, sample)
     for q in adb.calls:
         if q["op"] in {"find", "find_one"}:
-            if q["filter"] == {"is_active": True, "display_rank": {"$gt": 0}}:  # rank probe
+            if q["filter"] in ({"is_active": True, "display_rank": {"$gt": 0}},
+                               {"is_active": {"$ne": False}, "display_rank": {"$gt": 0}}):  # rank probe
                 assert q["projection"] == {"_id": 1}
                 continue
             assert q["projection"], q
-            assert q["filter"].get("is_active") is True, q
+            assert _active_ok(q["filter"]), q
         elif q["op"] == "count_documents":
-            assert q["filter"].get("is_active") is True, q
+            assert _active_ok(q["filter"]), q
         elif q["op"] == "aggregate":
-            assert q["pipeline"][0]["$match"].get("is_active") is True, q
+            assert _active_ok(q["pipeline"][0]["$match"]), q
 
 
 def test_no_write_or_unlisted_method_is_ever_called(make_client, sample):

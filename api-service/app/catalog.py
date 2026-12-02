@@ -99,8 +99,13 @@ def property_sort(category: str, q: ListQuery) -> list[tuple[str, int]]:
     }[q.sort]
 
 
+# Legacy SquareYards project documents predate the `is_active` field. The feed exporter treats a missing
+# value as active (`$ne: False`), so project queries must too, or those pages would 404 (DECISIONS_NEEDED #21).
+PROJECT_ACTIVE: dict[str, Any] = {"$ne": False}
+
+
 def project_filter(kind: str, q: ListQuery, settings: Settings, *, ranked: bool = True) -> dict[str, Any]:
-    flt: dict[str, Any] = {"is_active": True, "city": {"$in": _cities(settings, q.city)}}
+    flt: dict[str, Any] = {"is_active": PROJECT_ACTIVE, "city": {"$in": _cities(settings, q.city)}}
     if ranked:
         flt["display_rank"] = {"$gt": 0}
         flt["feed_kind"] = kind
@@ -132,7 +137,7 @@ class Catalog:
 
     async def project_detail(self, kind: str, doc_id: str) -> dict[str, Any]:
         doc = await self.gw.find_one(
-            PROJECTS, {"_id": doc_id, "is_active": True, "city": {"$in": list(self.s.published_cities)}},
+            PROJECTS, {"_id": doc_id, "is_active": PROJECT_ACTIVE, "city": {"$in": list(self.s.published_cities)}},
             mapping.PROJECT_PROJECTION,
         )
         if doc is None:
@@ -150,7 +155,8 @@ class Catalog:
         """Cheap one-time probe: does this collection carry a stored display_rank?"""
         if collection in self._rank_ready:
             return self._rank_ready[collection]
-        hit = await self.gw.find_one(collection, {"is_active": True, "display_rank": {"$gt": 0}}, {"_id": 1})
+        active = PROJECT_ACTIVE if collection == PROJECTS else True
+        hit = await self.gw.find_one(collection, {"is_active": active, "display_rank": {"$gt": 0}}, {"_id": 1})
         self._rank_ready[collection] = hit is not None
         return self._rank_ready[collection]
 
@@ -342,7 +348,7 @@ class Catalog:
         size = self.s.sitemap_page_size
         skip = (page - 1) * size
         if kind.startswith("project-"):
-            flt = {"is_active": True, "city": {"$in": list(self.s.published_cities)}, "display_rank": {"$gt": 0},
+            flt = {"is_active": PROJECT_ACTIVE, "city": {"$in": list(self.s.published_cities)}, "display_rank": {"$gt": 0},
                    "feed_kind": kind.split("-", 1)[1]}
             coll, proj = PROJECTS, {"name": 1, "scraped_at": 1, "last_seen_at": 1}
         else:
