@@ -107,13 +107,12 @@ projectStatus, recentUpdates 54+12, possession, images 47+8, amenities 45+10, sp
 freshness-only + 2 not served (duplicates); Rent 13,037 identical + 2,084 freshness-only; Commercial 572 identical; Pg 1; projects: 0 content
 differences, 85 + 22 freshness-only, 3 API-only projects, 807 not served (is_active). Content differences: **0** in properties and projects.
 Documents with degraded data and no feed counterpart: none are served (every served property exists in the feed); 480 Atlas-only property documents
-(179 sale, 301 rent) and 247 project documents are unpublishable or duplicates and not served; the 2026-11-24 Atlas snapshot is not accessible to
+(179 sale, 301 rent) and 247 project documents are not served (inactive, duplicate or unpublishable; not broken down further); the 2026-11-24 Atlas snapshot is not accessible to
 this work, so no older source was used.
 
 **Derived steps re-run (all dry run first):** `backfill_display_rank.py --feed-snapshot <live feed>`: 144 properties + 10 projects updated, 0 new
 `feed_pos` (a stored snapshot is never replaced, order unchanged); `backfill_site_plan.py`: sale 25,113 / rent 7,045 / commercial 486 documents
-updated (positions shift because 51 restored rows are served again, price context and indexability follow the restored prices; the plan is
-independent of the run clock here); `backfill_site_aggregates.py --with-location --with-comparison`: written (one network timeout mid-run, re-run
+updated (positions shift because 51 restored rows are served again, price context and indexability follow the restored prices; the plan came out identical for three different `--now` values on rent); `backfill_site_aggregates.py --with-location --with-comparison`: written (one network timeout mid-run, re-run
 completed it); project catalogue rebuilt from the live feed: 0 changes (it is computed from the feed). `GET /v1/site/status`: `ready: true`,
 sale 25,114 served. CDN tag `homz-api` invalidated; a fresh request is a MISS, the next a HIT.
 
@@ -125,7 +124,7 @@ nulls. A thin parse therefore overwrote exactly those and left the older descrip
 `locality`, `description`) in place: the degraded documents are half old, half empty. The thin parse itself means the fetched page lacked the
 detail markup the primary selectors need (`.mb-ldp__*`, the specs table, gallery); `raw_html_key` points at the stored HTML on the runner disk
 (`data/raw`), which is gone. GUESS: the portals served an interstitial/lighter template or a partial block to the datacenter runner for part of the
-crawl (the run reported success; `HOMZ_ABORT_ON_BLOCK` only stops on a recognised captcha/403 wall); a template change is less likely because the
+crawl (`HOMZ_ABORT_ON_BLOCK` only stops on a recognised captcha/403 wall; whether the run was reported green is unknown to me); a template change is less likely because the
 same parser was fine on 11-25..28 and on the first ~470 MagicBricks pages of the 11-29 run. Needs the failed `mb_sale` / `sy_projects` Actions logs.
 The guard (scraper repo, `fix/etl-no-empty-overwrite`, b09b398, 26 tests, suite 389 passed) removes the effect, not the thin fetch.
 
