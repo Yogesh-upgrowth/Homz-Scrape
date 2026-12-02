@@ -84,3 +84,50 @@ Atlas explain, sizes and timings remain unmeasured.
 
 Tests: offline `pytest` 201 passed, 8 skipped (the opt-in live ones); `RUN_LOCAL_MONGO=1` see the final line of the site STATUS.
 Open: `BUG-REVIEW.md` (site repo) O1-O12; DECISIONS_NEEDED #15-#19.
+
+## Repair 2026-12-02: Atlas content restored from the live feed (Option A), ETL guard written
+Atlas WAS written (owner-authorised, content fields only), see DECISIONS_NEEDED #20-#22. Still not pushed, not deployed.
+
+**Source of truth.** The live feed (`homz-scrape.vercel.app/feed/<segment>/manifest.json` + parts, generatedAt 2026-11-29T07:33Z) equals the repo copy
+`data/feed` row for row in all six Gurgaon segments (Sale 25,116, Rent 15,121, Commercial 572, Pg 1, Residential projects 1,531, Commercial
+projects 577; 0 rows differ by position; the repo files are pretty-printed, hence larger on disk). Last published feed = the 2026-11-28 scheduled run.
+
+**Before (API export vs feed, all rows).** Identical except: Sale 63 rows with content differences (all SquareYards `project:` units: price, images,
+specifications, amenities, possession, location, RERA) + 53 feed rows missing (50 MagicBricks with `listing_type` "unknown", 1 filed as Commercial,
+2 duplicates); Rent 77 rows (all MagicBricks: price "Price on Request", rentMonthly null, specifications empty, images 75, amenities 37, location
+city-only 18, propertyType 18); Commercial 0; Residential projects 54 (+58 against Atlas); Commercial projects 10 (+12). Freshness-only
+differences (accepted): Rent 2,084, Sale 97, projects 81+20. The API also did not serve 620 + 187 projects (DECISIONS_NEEDED #21).
+
+**Repair run.** 191 `properties` (Sale 114: images 106, price 104, priceValue 103, projectStatus 101, possession 99, specifications 98, amenities 85,
+listingType 51, location 27, reraId 20, reraStatus 15, interiorImages 11, masterPlan 1; Rent 77: price 77, rentMonthly 77, specifications 77, images
+75, amenities 37, location 18, propertyType 18, interiorImages 2) and 70 `projects` (Residential 58, Commercial 12: priceList/size/BHKType/flats,
+projectStatus, recentUpdates 54+12, possession, images 47+8, amenities 45+10, specifications 43+8, price 41+6, location 16+5, reraId 16+4 ...).
+261 of 261 plans verified (patched document reproduces the feed row), 0 skipped, 261 written (matched 261, modified 261). 2 duplicates left alone.
+**After.** Re-run of the comparison on the live API export (first request after the CDN purge, then cached): Sale 24,966 identical + 148
+freshness-only + 2 not served (duplicates); Rent 13,037 identical + 2,084 freshness-only; Commercial 572 identical; Pg 1; projects: 0 content
+differences, 85 + 22 freshness-only, 3 API-only projects, 807 not served (is_active). Content differences: **0** in properties and projects.
+Documents with degraded data and no feed counterpart: none are served (every served property exists in the feed); 480 Atlas-only property documents
+(179 sale, 301 rent) and 247 project documents are unpublishable or duplicates and not served; the 2026-11-24 Atlas snapshot is not accessible to
+this work, so no older source was used.
+
+**Derived steps re-run (all dry run first):** `backfill_display_rank.py --feed-snapshot <live feed>`: 144 properties + 10 projects updated, 0 new
+`feed_pos` (a stored snapshot is never replaced, order unchanged); `backfill_site_plan.py`: sale 25,113 / rent 7,045 / commercial 486 documents
+updated (positions shift because 51 restored rows are served again, price context and indexability follow the restored prices; the plan is
+independent of the run clock here); `backfill_site_aggregates.py --with-location --with-comparison`: written (one network timeout mid-run, re-run
+completed it); project catalogue rebuilt from the live feed: 0 changes (it is computed from the feed). `GET /v1/site/status`: `ready: true`,
+sale 25,114 served. CDN tag `homz-api` invalidated; a fresh request is a MISS, the next a HIT.
+
+**Root cause (best evidence).** Every degraded document has `scraped_at` inside two windows of the 2026-11-29 run: MagicBricks 01:47-02:01 UTC
+(127 of the 600 documents scraped that day, so 21%), SquareYards 02:02-02:14 (66 of 88, 75%); the 11-25..28 runs produced none. EVIDENCE: in
+`Repository.upsert_property/_project` the fields price, rent_monthly, listing_type, property_type, amenities, specifications, images, location,
+possession_status are written with an unconditional `$set` (the "current state" block), while descriptive fields are in a block stripped of
+nulls. A thin parse therefore overwrote exactly those and left the older descriptive fields (`price_display` "28,000", `location_raw`,
+`locality`, `description`) in place: the degraded documents are half old, half empty. The thin parse itself means the fetched page lacked the
+detail markup the primary selectors need (`.mb-ldp__*`, the specs table, gallery); `raw_html_key` points at the stored HTML on the runner disk
+(`data/raw`), which is gone. GUESS: the portals served an interstitial/lighter template or a partial block to the datacenter runner for part of the
+crawl (the run reported success; `HOMZ_ABORT_ON_BLOCK` only stops on a recognised captcha/403 wall); a template change is less likely because the
+same parser was fine on 11-25..28 and on the first ~470 MagicBricks pages of the 11-29 run. Needs the failed `mb_sale` / `sy_projects` Actions logs.
+The guard (scraper repo, `fix/etl-no-empty-overwrite`, b09b398, 26 tests, suite 389 passed) removes the effect, not the thin fetch.
+
+Tests: offline `pytest` 212 passed, 8 skipped (11 new in `tests/test_restore.py`: restore from a degraded document, lifecycle fields never in a
+patch, listing type, location specificity, image-record reuse, projects, idempotence, dry run -> apply -> revert on mongomock).

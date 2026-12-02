@@ -82,3 +82,40 @@ inputs) would make them cheap; not built. Decide whether the preview numbers jus
 `backfill_site_plan.py` now writes only plan-owned keys of `site` (it used to replace the whole subdocument and wiped `site.corridor`,
 `site.locality` and `site.comparison` written by the aggregates step). Re-runs are idempotent. No decision needed; recorded because it
 changes what the step writes (dot-path `$set`/`$unset` per key).
+
+## 20. Data repair from the live feed + ETL guard (DECIDED 2026-12-02: Option A; repair done, guard committed locally)
+The refresh run of 2026-11-29 (01:47-02:14 UTC: MagicBricks 127 of its 600 detail pages that day, SquareYards 66 of 88) stored thin records over
+rich ones (null price/rent, empty images/specifications/amenities, city-only location, `listing_type` "unknown", empty project
+configurations). The site still serves the last feed export (2026-11-28 run), so flipping it to the API would have changed 191 listing pages and
+70 project pages. Owner decision: (1) one-time repair of the affected documents from the live feed, (2) an ETL guard so it cannot recur.
+- Repair: `scripts/repair_from_feed.py` (+ `app/restore.py`, tests `tests/test_restore.py`). Dry run by default; `--apply` needs `HOMZ_ALLOW_WRITES=1`
+  and a plan file from a dry run; it re-reads the planned documents in full, saves the BEFORE value of every field it touches to a backup JSON
+  (outside any repo), then `$set`s only content fields, guarded by `scraped_at` / `last_seen_at`; never lifecycle fields, ids, `canonical_id`,
+  `display_rank`, `feed_pos`, `site`. Every plan is verified: the patched document must reproduce the feed row on all content fields, otherwise
+  it is reported and not written. `--revert <backup> --apply` restores the before values exactly. Idempotent. Run 2026-12-02: 191 `properties`
+  + 70 `projects` documents (numbers by field in STATUS.md). The restored image records carry a `feed-restore://<role>/<n>` marker as their
+  portal `url` when the original is unknown (the feed has only our blob URLs); the site never serves `url`.
+- After ANY repair the derived steps must be re-run (they are a function of the stored content): `backfill_display_rank.py` (a stored `feed_pos`
+  is never replaced, so order does not reshuffle), `backfill_site_plan.py`, `backfill_site_aggregates.py --with-location --with-comparison`, the
+  catalogue build + `backfill_site_catalogue.py`, then purge the CDN tag `homz-api`.
+- Guard: `src/homz/db/guard.py` in the scraper repo, branch `fix/etl-no-empty-overwrite` (commit b09b398, not pushed): an empty or placeholder
+  incoming content value never replaces a non-empty stored one; a non-empty change, lifecycle fields and delisting are unaffected. Conservative
+  consequence: a listing whose price genuinely becomes "on request" keeps its last price until a non-empty value arrives. Needs the owner's merge.
+- Repair uses exact-feed semantics: for a repaired document EVERY differing content field is set to the feed value, including 14-20 documents where
+  the stored value was richer than the feed (a RERA id, `recentUpdates` for 54 SquareYards projects). That is what "the site must look exactly the
+  same" requires; the backup keeps the richer values should the owner prefer to keep them.
+
+## 21. 807 projects are not served: legacy documents have no `is_active` field (DECISION NEEDED, blocks the flip)
+`projects` documents scraped before the freshness fields (SquareYards, 2026-08-09 and earlier) carry no `is_active` key at all: 620 residential +
+187 commercial. The scraper's own project exporter treats them as active (`is_active: {$ne: False}`, vendor/feed.py) and the feed carries all
+2,108; the API filters `is_active: True`, so `/v1/projects/<kind>/export` serves 913 + 391 = 1,304 of 2,108 and the catalogue, project pages and
+sitemaps built from the API would lose 807 projects (and the 2 sale rows below). Options: (a) in the API use `{"$ne": False}` for projects
+(code change in `app/catalog.py` project_filter / `readiness`, `app/sitecatalog.py`, index prefix still usable), no write; (b) backfill
+`is_active: true` on those 807 documents (a lifecycle write, NOT covered by the repair authorisation). Recommended: (a).
+
+## 22. What intentionally stays different from the feed after the repair
+- 2 Sale rows are in the feed but not in the API: `squareyards:project:21135`, `squareyards:project:87856` have `canonical_id` set (dedupe marked them
+  duplicates after the export; `listing_type: project`). Not undone (dedupe field). The site shows them today; the API will not.
+- 3 projects are in the API but not in the feed: SquareYards 87772 (The Grand), 87800 (Urja Towers), 87857 (Vatika Sovereign Apartments); the
+  11-29 scrape made them publishable (they were unpublishable at the export). Page set grows by 3.
+- Freshness only: `lastSeenAt` / `updatedAt` are newer in Atlas for 2,084 rent + 148 sale + 107 project rows (the 11-29 sightings); accepted.

@@ -35,3 +35,10 @@ Nothing below was done or attempted by the implementation. Order matters.
 - [ ] Review `docs/refresh-workflow-draft.yml` and merge those two steps into the scrape job **only** after the API is live; the real workflow file was not touched and stays disabled.
 - [ ] Decide DECISIONS_NEEDED #3 (in-group order) before cut-over.
 - [ ] Re-enable the refresh workflow only after fixing the known `mb_sale` / `sy_projects` failures (out of scope here).
+
+## Data repair and ETL guard (2026-12-02)
+- [ ] The Atlas repair was applied (191 `properties` + 70 `projects`, content fields only) and the derived steps were re-run. The BEFORE values are in a local backup JSON (`repair-backup-20261202T014235Z.json`, kept outside the repos); copy it somewhere safe. Exact revert: `HOMZ_ALLOW_WRITES=1 python scripts/repair_from_feed.py --revert <backup> --apply`. The 2026-12-01 Atlas snapshot predates it.
+- [ ] Decide DECISIONS_NEEDED #21 (807 projects without `is_active`): without it the API serves 1,304 of 2,108 projects.
+- [ ] Review and merge the guard: scraper repo, branch `fix/etl-no-empty-overwrite` (commit b09b398, local, not pushed). Until it is merged, every refresh run can degrade documents again; after each run the same dry run (`repair_from_feed.py --feed-dir <live feed>`) lists what changed.
+- [ ] Daily derived steps must follow any repair or scrape: `backfill_display_rank.py --feed-snapshot <live feed dir>` (never reshuffles: stored `feed_pos` is kept), `backfill_site_plan.py`, `backfill_site_aggregates.py --with-location --with-comparison`, catalogue build + `backfill_site_catalogue.py`, then `vercel cache invalidate --tag homz-api`.
+- [ ] Failed GitHub Actions logs for `mb_sale` / `sy_projects` of the 2026-11-29 run (and the run summary) would confirm the root cause (STATUS.md, "Repair 2026-12-02").
