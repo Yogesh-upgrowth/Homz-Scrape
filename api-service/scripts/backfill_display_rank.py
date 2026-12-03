@@ -85,7 +85,12 @@ def compute_updates(collection: str, docs, snapshot: dict[str, int] | None = Non
             if d.get("feed_pos") is None and pos is not None:
                 fields["feed_pos"] = pos
                 dist["snapshotted"] += 1
-            dist["unserved" if rank == 0 else f"group{5 - rank // GROUP_SPAN}"] += 1
+            if rank == 0:
+                dist["unserved"] += 1
+            elif mapping.property_category(mapping.decode_bson(d)) == "Commercial":
+                dist[f"commercial/g{11 - rank // GROUP_SPAN:02d}"] += 1  # 12 groups: tier*4 + incomplete*2 + no-RERA
+            else:
+                dist[f"group{5 - rank // GROUP_SPAN}"] += 1
         else:
             rank, kind = mapping.compute_project_rank(d)
             fields = {"display_rank": rank, **({"feed_kind": kind} if kind else {})}
