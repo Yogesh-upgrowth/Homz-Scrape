@@ -100,3 +100,12 @@ def test_slice_by_society_slug(api):
     c, ids = api
     r = c.get("/v1/properties/sale/slice", params={"society_slug": "soc-b", "order": "spos"}).json()
     assert [e["row"]["id"] for e in r["data"]] == [ids[5], ids[4], ids[3]]
+
+
+def test_listing_slug_may_start_with_a_hyphen_but_not_be_only_punctuation():
+    from app.sitecatalog import LISTING_SLUG_RE
+
+    assert LISTING_SLUG_RE.match("-10-bhk-villa-200-sq-yrd-for-rent-in-saraswati-kunj-gurgaon-37313735")
+    assert LISTING_SLUG_RE.match("2-bhk-flat-37313735")
+    for bad in ("", "-", "--", "..", "a/b", "a b", "x" * 241):
+        assert not LISTING_SLUG_RE.match(bad), bad

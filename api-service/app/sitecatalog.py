@@ -34,6 +34,9 @@ CITY_RE = re.compile(r"^[A-Za-z]{2,12}$")
 MATCH_RE = re.compile(r"^[a-z0-9\-]{1,240}$")  # slugify() output: [a-z0-9-], may start with a dash
 SECTOR_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,59}$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~\-]{0,239}$")
+# Listing slugs come from titles, so some start with "-" (a title that began with a minus sign, e.g. ".../-10-bhk-villa-...").
+# Allowed for listings only; it still needs at least one letter or digit, and is only ever an equality match in Mongo.
+LISTING_SLUG_RE = re.compile(r"^(?=.*[A-Za-z0-9])[A-Za-z0-9._~\-]{1,240}$")
 TAIL_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9 \-]{0,119}$")
 AGG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9:_.\-]{0,119}$")
@@ -74,7 +77,7 @@ class SiteCatalog:
     # ---------------------------------------------------------------- lookups
     async def by_slug(self, category: str, slug: str) -> dict[str, Any]:
         """The record the site resolves for a unit URL today: the FIRST row (segment order) whose slug matches."""
-        if not SLUG_RE.match(slug):
+        if not LISTING_SLUG_RE.match(slug):
             raise ApiError(404, "NOT_FOUND", "Property not found")
         flt = {**self._base(category), "site.slug": slug, "site.pos": {"$gte": 0}}  # hidden rows have no pos: 404 like the site
         docs = await self.gw.find(PROPERTIES, flt, PROPERTY_SITE_PROJECTION, sort=[("site.pos", 1)], limit=1)
