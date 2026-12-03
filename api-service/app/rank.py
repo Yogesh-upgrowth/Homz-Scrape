@@ -106,6 +106,23 @@ def group_index(row: Mapping[str, Any]) -> int:
     return demotion_tier(row) * 2 + (0 if has_rera(row) else 1)
 
 
+def _positive(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+
+
+def is_complete_listing(row: Mapping[str, Any]) -> bool:
+    """Port of isCompleteListing() in lib/listings/filters.ts: a price (sale or monthly rent), an area, not reclassified."""
+    return (_positive(row.get("priceValue")) or _positive(row.get("rentMonthly"))) and _positive(row.get("areaValue")) and not row.get("reclassified")
+
+
+def commercial_group_index(row: Mapping[str, Any]) -> int:
+    """Commercial only. The site adds sortCompleteFirst (2026-11-29) between the RERA sort and the demotion, so the
+    order is (tier, incomplete, no-RERA, feed order): 0 = first group ... 11 = last. `row` must be the sanitized row."""
+    return demotion_tier(row) * 4 + (0 if is_complete_listing(row) else 2) + (0 if has_rera(row) else 1)
+
+
+COMMERCIAL_TOP_GROUP = 11
+
 TIEBREAK_BASE = 2_000_000_000
 SNAPSHOT_BASE = 5 * 10**9  # snapshotted rows live in [SNAPSHOT_BASE, GROUP_SPAN), new rows in [1, SNAPSHOT_BASE)
 SNAPSHOT_SPAN = GROUP_SPAN - SNAPSHOT_BASE - 1  # max feed_pos (about 5e9, far above any segment)
@@ -134,7 +151,11 @@ def listing_tiebreak(first_seen_at: datetime | None, feed_pos: int | None) -> in
     return tiebreak_snapshot(feed_pos) if isinstance(feed_pos, int) and not isinstance(feed_pos, bool) else tiebreak_new(first_seen_at)
 
 
-def rank_for_listing_row(row: Mapping[str, Any], first_seen_at: datetime | None, feed_pos: int | None = None) -> int:
+def rank_for_listing_row(
+    row: Mapping[str, Any], first_seen_at: datetime | None, feed_pos: int | None = None, commercial: bool = False
+) -> int:
+    if commercial:  # twelve groups instead of six; commercial ranks are only ever compared inside the Commercial segment
+        return (COMMERCIAL_TOP_GROUP - commercial_group_index(row)) * GROUP_SPAN + listing_tiebreak(first_seen_at, feed_pos)
     return (5 - group_index(row)) * GROUP_SPAN + listing_tiebreak(first_seen_at, feed_pos)
 
 

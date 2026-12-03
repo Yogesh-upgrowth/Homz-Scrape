@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-from ..rank import group_index
+from ..rank import commercial_group_index, group_index
 from .filterkeys import filter_keys
 from .location import listing_sector_token
 from .plan import build_index_plan
@@ -51,7 +51,8 @@ def build_site_plan(rows: Sequence[dict[str, Any]], category: str, now: datetime
     sectors = [listing_sector_token(p) for p in page_rows]
     ctx = price_contexts(page_rows, sectors)
     sim = similar_ids(page_rows, sectors, page_plan)
-    order = sorted(range(len(page_rows)), key=lambda i: (group_index(page_rows[i]), i))
+    group_of = commercial_group_index if category == "Commercial" else group_index  # the site's extra complete-first sort
+    order = sorted(range(len(page_rows)), key=lambda i: (group_of(page_rows[i]), i))
     spos = [0] * len(page_rows)
     for rank, i in enumerate(order):
         spos[i] = rank

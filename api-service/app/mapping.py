@@ -200,13 +200,19 @@ def compute_property_rank(doc: dict[str, Any], feed_pos: int | None = None) -> i
     from app.rank import rank_for_listing_row
 
     decoded = decode_bson(doc)
-    if decoded.get("canonical_id") is not None or property_category(decoded) is None:
+    category = property_category(decoded)
+    if decoded.get("canonical_id") is not None or category is None:
         return 0
     row = property_row(decoded, require_publishable=True)
     if row is None:
         return 0
+    commercial = category == "Commercial"
+    if commercial:  # the site sorts the sanitized rows (a flat in the commercial feed is `reclassified`, so not complete)
+        from app.siteplan.sanitize import sanitize_listing
+
+        row = sanitize_listing(row)
     pos = doc.get("feed_pos") if doc.get("feed_pos") is not None else feed_pos  # a stored snapshot is never replaced
-    return rank_for_listing_row(row, _first_seen(decoded), pos)
+    return rank_for_listing_row(row, _first_seen(decoded), pos, commercial)
 
 
 def compute_project_rank(doc: dict[str, Any]) -> tuple[int, str | None]:
