@@ -25,6 +25,10 @@ def test_complete_listing_rule():
     assert not R.is_complete_listing({"priceValue": 100, "areaValue": 0})
     assert not R.is_complete_listing(row(1, reclassified="residential-in-commercial"))
     assert not R.is_complete_listing({"priceValue": True, "areaValue": 5})
+    from decimal import Decimal
+
+    assert R.is_complete_listing({"priceValue": Decimal("20000015.0"), "areaValue": 474.0})  # Mongo Decimal128 prices
+    assert not R.is_complete_listing({"priceValue": Decimal("0"), "areaValue": 474.0})
 
 
 def test_commercial_groups_follow_tier_then_incomplete_then_no_rera():

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Mapping
 
 GROUP_SPAN = 10**10
@@ -107,7 +108,8 @@ def group_index(row: Mapping[str, Any]) -> int:
 
 
 def _positive(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    # prices come out of Mongo as Decimal (Decimal128), areas as float; JS `typeof` is only about numbers, never booleans
+    return isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) and v > 0
 
 
 def is_complete_listing(row: Mapping[str, Any]) -> bool:
