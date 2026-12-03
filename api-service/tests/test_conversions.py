@@ -101,6 +101,24 @@ def test_catalogue_loader_dry_run_idempotent_and_stale(cat_client):
     assert {"projects:ggn:sectors", "projects:ggn:meta", "properties:sale:other_area_units", "developer:dlf:rentals"} <= ids
 
 
+def test_project_listing_counts_are_stored_and_served_as_an_aggregate(cat_client):
+    import mongomock
+
+    c, raw, data = cat_client
+    data = copy.deepcopy(data)
+    counts = {"gls-aureva": [12, 3, "2026-11-29T01:47:56.859Z"], "m3m-cosmopolitan": [0, 2, None]}
+    data["project_counts"] = counts
+    rw = mongomock.MongoClient()["homz"]
+    BC.run(_RO(rw), raw_db=_RW(rw), data=data, apply=True, now=_now())
+    assert rw["site_aggregates"].find_one({"_id": "projects:ggn:listing_counts"})["data"] == counts
+    again = BC.run(_RO(rw), raw_db=_RW(rw), data=data, apply=True, now=_now())
+    assert again["aggregates_to_write"] == 0  # idempotent
+    # the API's generic aggregate endpoint serves any stored id of that shape, so no API change is needed
+    raw["site_aggregates"].insert_one({"_id": "projects:ggn:listing_counts", "data": counts, "v": 1})
+    r = c.get("/v1/site/aggregates/projects:ggn:listing_counts")
+    assert r.status_code == 200 and r.json()["data"]["data"] == counts
+
+
 def _now():
     from datetime import datetime, timezone
 
